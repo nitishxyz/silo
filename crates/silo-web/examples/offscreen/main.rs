@@ -11,6 +11,7 @@ mod nav;
 mod perf;
 mod pinch;
 mod popups;
+mod select;
 mod server;
 mod sigchld;
 mod tunnel;
@@ -204,6 +205,11 @@ fn run() -> Result<()> {
         runtime.shutdown(Duration::from_secs(5))?;
         return result;
     }
+    if std::env::args().any(|arg| arg == "--select") {
+        let result = select::run(&runtime);
+        runtime.shutdown(Duration::from_secs(5))?;
+        return result;
+    }
 
     // Like the app on launch: the engine idles (pumped only when CEF asks) before the first
     // page, longer than the helpers' 15 s connection timeout; then a tunnelled profile opens.
@@ -239,6 +245,7 @@ fn run() -> Result<()> {
         popups::run(&runtime)?;
         menus::run(&runtime)?;
         pinch::run(&runtime)?;
+        select::run(&runtime)?;
         autofill::run(&runtime)?;
         pump_for(&runtime, Duration::from_secs(2));
         probe.check("after navigation")

@@ -110,10 +110,39 @@ pub struct ViewSize {
 
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// Where the popup widget sits in the view, in view points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PopupRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// The popup widget's state: shown between `on_popup_show(1)` and
+/// `on_popup_show(0)`, at the rect of the last `on_popup_size`.
+#[derive(Default)]
+pub(crate) struct PopupWidget {
+    pub(crate) shown: bool,
+    pub(crate) rect: PopupRect,
+    pub(crate) frame: Option<Frame>,
+}
+
+impl PopupWidget {
+    /// What to paint over the view: shown, sized and painted.
+    pub(crate) fn visible(&self) -> Option<(Frame, PopupRect)> {
+        let frame = self.frame.as_ref().filter(|_| self.shown && self.rect.width > 0 && self.rect.height > 0)?;
+        Some((frame.clone(), self.rect))
+    }
+}
+
 pub(crate) struct Shared {
     pub(crate) devtools: Arc<crate::devtools::Channel>,
     pub(crate) view: Mutex<ViewSize>,
     pub(crate) frame: Mutex<Option<Frame>>,
+    /// The open popup widget (a `<select>` list, a date, time or colour
+    /// picker): Chromium paints it apart from the view, the app over it.
+    pub(crate) popup: Mutex<PopupWidget>,
     /// Set by `on_after_created`, cleared by `on_before_close`.
     pub(crate) browser: Mutex<Option<cef::Browser>>,
     pub(crate) events: Mutex<Vec<Event>>,
@@ -228,6 +257,7 @@ impl Shared {
             devtools: Arc::default(),
             view: Mutex::new(view),
             frame: Mutex::new(None),
+            popup: Mutex::default(),
             browser: Mutex::new(None),
             events: Mutex::new(Vec::new()),
             notify: Mutex::new(notify),
@@ -318,7 +348,23 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use super::is_blank;
+    use super::{PopupRect, PopupWidget, is_blank};
+
+    #[test]
+    fn the_popup_paints_while_shown_sized_and_painted() {
+        let buffer = core_video::pixel_buffer::CVPixelBuffer::new(crate::BGRA, 4, 4, None).unwrap();
+        let frame = crate::Frame { buffer, width: 4, height: 4 };
+        let rect = PopupRect { x: 10, y: 20, width: 120, height: 80 };
+        let mut popup = PopupWidget { shown: true, rect, frame: None };
+        assert!(popup.visible().is_none(), "not painted yet");
+        popup.frame = Some(frame);
+        assert_eq!(popup.visible().map(|(_, r)| r), Some(rect));
+        popup.rect.height = 0;
+        assert!(popup.visible().is_none(), "not sized");
+        popup.rect = rect;
+        popup.shown = false;
+        assert!(popup.visible().is_none(), "closed");
+    }
 
     #[test]
     fn blank_urls() {

@@ -179,18 +179,42 @@ wrap_render_handler! {
             _dirty_rects: Option<&[Rect]>,
             info: Option<&AcceleratedPaintInfo>,
         ) {
-            if type_ != PaintElementType::VIEW {
+            let Some(info) = info else { return };
+            let frame = match SurfaceFrame::from_io_surface(info.shared_texture_io_surface) {
+                Ok(frame) => frame,
+                Err(err) => return tracing::error!("silo-web: accelerated paint dropped: {err:#}"),
+            };
+            if type_ == PaintElementType::POPUP {
+                let mut popup = lock(&self.shared.popup);
+                if !popup.shown {
+                    return;
+                }
+                popup.frame = Some(frame);
+            } else if type_ == PaintElementType::VIEW {
+                *lock(&self.shared.frame) = Some(frame);
+                self.shared.painted();
+            } else {
                 return;
             }
-            let Some(info) = info else { return };
-            match SurfaceFrame::from_io_surface(info.shared_texture_io_surface) {
-                Ok(frame) => {
-                    *lock(&self.shared.frame) = Some(frame);
-                    self.shared.painted();
-                    self.shared.notify();
-                }
-                Err(err) => tracing::error!("silo-web: accelerated paint dropped: {err:#}"),
+            self.shared.notify();
+        }
+
+        // A `<select>` list or a date, time or colour picker opens (1) or closes (0).
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: c_int) {
+            let mut popup = lock(&self.shared.popup);
+            popup.shown = show != 0;
+            if !popup.shown {
+                *popup = Default::default();
             }
+            drop(popup);
+            self.shared.notify();
+        }
+
+        // Where the popup widget sits, in view points (it may move while open).
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            let Some(rect) = rect else { return };
+            lock(&self.shared.popup).rect = crate::shared::PopupRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+            self.shared.notify();
         }
 
         fn on_ime_composition_range_changed(

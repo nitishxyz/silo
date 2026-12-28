@@ -1898,6 +1898,13 @@ fn page_canvas(entity: gpui::Entity<BrowserPane>) -> impl gpui::IntoElement {
                 let (left, right) = entity.read(cx).corners;
                 let corners = gpui::Corners { bottom_left: gpui::px(left), bottom_right: gpui::px(right), ..Default::default() };
                 window.paint_rounded_surface(bounds, frame.buffer, corners, crate::theme::CORNER_SMOOTHING);
+                // A `<select>` list or a date, time or colour picker: its own surface, over the page.
+                if let Some((popup, rect)) = entity.read(cx).page.as_ref().and_then(|p| p.popup()) {
+                    let at = popup_bounds(bounds, rect);
+                    window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), |window| {
+                        window.paint_rounded_surface(at, popup.buffer, gpui::Corners::default(), 0.0);
+                    });
+                }
             }
             let focus = entity.read(cx).focus.clone();
             window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, entity.clone()), cx);
@@ -1916,6 +1923,14 @@ fn page_canvas(entity: gpui::Entity<BrowserPane>) -> impl gpui::IntoElement {
         },
     )
     .size_full()
+}
+
+/// Where a popup widget at `rect` (view points) paints in a page at `page`.
+fn popup_bounds(page: gpui::Bounds<gpui::Pixels>, rect: silo_web::PopupRect) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds {
+        origin: page.origin + gpui::point(gpui::px(rect.x as f32), gpui::px(rect.y as f32)),
+        size: gpui::size(gpui::px(rect.width as f32), gpui::px(rect.height as f32)),
+    }
 }
 
 /// Asks the pane's page for a frame on each refresh of `window`, while it
@@ -2607,6 +2622,14 @@ fn intercept(pane: gpui::WeakEntity<BrowserPane>, cx: &mut gpui::App) -> gpui::S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popups_paint_at_their_view_offset() {
+        let page = gpui::Bounds { origin: gpui::point(gpui::px(100.), gpui::px(40.)), size: gpui::size(gpui::px(800.), gpui::px(600.)) };
+        let at = popup_bounds(page, silo_web::PopupRect { x: 12, y: 300, width: 200, height: 150 });
+        assert_eq!(at.origin, gpui::point(gpui::px(112.), gpui::px(340.)));
+        assert_eq!(at.size, gpui::size(gpui::px(200.), gpui::px(150.)));
+    }
 
     #[test]
     fn escape_closes_only_an_open_security_popover() {

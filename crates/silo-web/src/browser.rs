@@ -9,7 +9,7 @@ use cef::*;
 use crate::frame::Frame as SurfaceFrame;
 use crate::input::{Modifiers, MouseButton, mouse_event};
 use crate::keyboard::{KeyInput, key_events};
-use crate::shared::{Event, Shared, ViewSize, lock};
+use crate::shared::{Event, PopupRect, Shared, ViewSize, lock};
 use crate::{Profile, Runtime};
 
 /// `CefRange::InvalidRange()`: "no range". libcef rejects a null `const CefRange&`, so the
@@ -191,6 +191,14 @@ impl Browser {
     /// The latest painted frame (BGRA, pixel size = view size × scale).
     pub fn frame(&self) -> Option<SurfaceFrame> {
         lock(&self.shared.frame).clone()
+    }
+
+    /// The open popup widget (a `<select>` list, a date, time or colour
+    /// picker) and where it sits in the view, in points: paint it over
+    /// [`Self::frame`]. Input goes to the page as usual; Chromium routes what
+    /// lands on the popup to it.
+    pub fn popup(&self) -> Option<(SurfaceFrame, PopupRect)> {
+        lock(&self.shared.popup).visible()
     }
 
     /// Whether a real page committed and painted: until then the frame is

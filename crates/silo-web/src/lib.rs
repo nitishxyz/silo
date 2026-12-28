@@ -15,6 +15,7 @@ mod dialog;
 mod download;
 mod find;
 mod frame;
+mod gpu_watch;
 mod handlers;
 mod input;
 mod inspector;
@@ -43,7 +44,7 @@ pub use permission::{Answer, Decision, Decisions, Permission, PermissionRequest,
 pub use popup::{NewTab, Popup};
 pub use profile::{AGENT, Profile, Tunnel};
 pub use runtime::{Config, Runtime, Schedule, preload};
-pub use shared::{Cursor, Event, Security, ViewSize, is_blank};
+pub use shared::{Cursor, Event, PopupRect, Security, ViewSize, is_blank};
 
 /// Entry point of the `<App> Helper*.app` subprocesses; returns the process exit code.
 pub fn run_helper() -> i32 {

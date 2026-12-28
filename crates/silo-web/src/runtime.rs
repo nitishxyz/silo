@@ -187,6 +187,7 @@ impl Runtime {
         if !initialized {
             bail!("cef::initialize failed (see {}/cef.log)", root.display());
         }
+        crate::gpu_watch::start(root.join("cef.log"));
         Ok(Runtime { profiles_dir: profiles, profiles: Default::default(), _args: args, _loader: loader })
     }
 }
@@ -205,10 +206,18 @@ impl Runtime {
 
     /// Pages paint only when asked for a frame ([`crate::Browser::begin_frame`]): a page
     /// nobody asked for one in its frame period (no window shows it, or its window
-    /// stopped drawing) gets one here. Call on every pump tick.
+    /// stopped drawing) gets one here. Call on every pump tick. After a stuck
+    /// GPU process was restarted ([`crate::gpu_watch`]) every page repaints.
     pub fn drive_pages(&self) {
         let now = Instant::now();
         let pages: Vec<_> = PAGES.with_borrow(|pages| pages.iter().filter_map(std::sync::Weak::upgrade).collect());
+        if crate::gpu_watch::take_restarted() {
+            for page in &pages {
+                if let Some(host) = crate::shared::lock(&page.browser).as_ref().and_then(|browser| browser.host()) {
+                    host.invalidate(PaintElementType::VIEW);
+                }
+            }
+        }
         for page in pages {
             let fps = page.frame_rate.load(Ordering::Relaxed);
             if !frame_due(*crate::shared::lock(&page.frame_asked), fps, now) {
