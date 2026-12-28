@@ -249,7 +249,10 @@ The tree is shared: tabs, splits, ratios, floats, parked blocks. Where each pers
     same connection, each starting with `Hello(ticket)`. A QUIC stream is only visible to the peer after its
     first write, so the opener always speaks first.
   - `silo/tunnel/1`: port forwarding for browser blocks (reserved, not served yet).
-  - Relays: n0 by default (plus n0 DNS/pkarr lookup), one custom relay URL, or disabled (direct/mDNS only).
+  - Relays: our own by default (`silo_transport::RELAYS`: Mumbai, Frankfurt, N. Virginia; shared with Meet, whose
+    repo has the setup in `infra/relays` and `docs/RELAYS.md`) plus n0 DNS/pkarr lookup, one custom relay URL, or
+    disabled (direct/mDNS only). Ours are asked for the public address on UDP 3478, not iroh's 7842: some routers
+    map 7842 to a public port that peers cannot use, which kept those connections on the relay.
     mDNS on the LAN is a separate on/off flag. Multipath handles Wi-Fi ↔ cellular.
 - **Pairing:** Ohara-style tickets, bound to `connection.remote_id()`, with owner vs paired-device permissions.
   The invite string is `silo1` + lowercase unpadded base32 of postcard `{EndpointAddr, secret: [u8; 32]}`;

@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use iroh::endpoint::transports::{PathSelection, PathSelectionContext, PathSelector};
 use iroh::endpoint::{ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError, PathList, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use tokio::sync::mpsc;
 
@@ -21,9 +21,33 @@ pub const TUNNEL_ALPN: &[u8] = b"silo/tunnel/1";
 /// connection carrying a login request and its answer.
 pub const LOGIN_ALPN: &[u8] = b"silo/login/1";
 
+/// Our own relays, shared with Meet: Mumbai, Frankfurt, N. Virginia
+/// (`../meet/infra/relays`, `../meet/docs/RELAYS.md`). An endpoint makes the
+/// one that answers fastest its home relay; a peer whose home is another
+/// relay (n0's, in builds before this) is still reached through that one.
+pub const RELAYS: [&str; 3] = ["https://relay-in.meet.pager.chat", "https://relay-eu.meet.pager.chat", "https://relay-us.meet.pager.chat"];
+
+/// The UDP port our relays are asked on for this endpoint's public address
+/// (iroh's default is 7842, which they answer too). Some routers give one
+/// socket another public port for some destination ports, 7842 among them:
+/// peers were then told a port that only the relay could use, and every
+/// connection stayed on the relay. 3478 is STUN's port, which such routers
+/// treat like the ports peers use. `docs/RELAYS.md` in Meet's repo.
+const ADDRESS_DISCOVERY_PORT: u16 = 3478;
+
+fn default_relays() -> RelayMode {
+    let relays = RELAYS.iter().map(|url| {
+        let mut relay = iroh::RelayConfig::from(url.parse::<RelayUrl>().expect("RELAYS are valid URLs"));
+        relay.quic.as_mut().expect("address discovery is on by default").port = ADDRESS_DISCOVERY_PORT;
+        relay
+    });
+    RelayMode::Custom(relays.collect::<RelayMap>())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum RelayConfig {
-    /// n0 production relays plus n0 DNS/pkarr address lookup.
+    /// Our relays ([`RELAYS`]) plus n0 DNS/pkarr address lookup, which also
+    /// finds a peer whose home relay changed since its address was saved.
     #[default]
     Default,
     /// A single self-hosted relay; no n0 services.
@@ -43,7 +67,7 @@ pub struct Net {
 /// skip mDNS, so nothing reaches the local network.
 pub const LOOPBACK_ENV: &str = "SILO_NET_LOOPBACK";
 
-/// Endpoint options. `Default` = n0 relays, mDNS off, normal path selection.
+/// Endpoint options. `Default` = our relays, mDNS off, normal path selection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NetOptions {
     pub relay: RelayConfig,
@@ -70,7 +94,8 @@ impl Net {
         // asks whether a test build may use the local network.
         let loopback = std::env::var_os(LOOPBACK_ENV).is_some_and(|v| v == "1");
         let builder = match relay {
-            RelayConfig::Default => Endpoint::builder(presets::N0),
+            // After the preset, which sets n0's relays.
+            RelayConfig::Default => Endpoint::builder(presets::N0).relay_mode(default_relays()),
             RelayConfig::Custom(url) => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([url])),
             RelayConfig::Disabled => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
         };
@@ -363,5 +388,19 @@ impl PathSelector for PinInitialPath {
             sel.set(&first);
         }
         sel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_relays_are_ours() {
+        let RelayMode::Custom(map) = default_relays() else { panic!("custom relays") };
+        assert_eq!(map.len(), RELAYS.len());
+        for relay in map.relays::<Vec<_>>() {
+            assert_eq!(relay.quic.as_ref().map(|quic| quic.port), Some(ADDRESS_DISCOVERY_PORT), "{}", relay.url);
+        }
     }
 }

@@ -25,7 +25,7 @@ pub fn identity_dir(home: &Path) -> PathBuf {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum Relay {
-    /// n0's public relays.
+    /// Our relays (`silo_transport::RELAYS`).
     #[default]
     Default,
     /// No relay: direct addresses and the local network only.

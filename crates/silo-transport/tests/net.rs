@@ -2,7 +2,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use crate::common::TempDir;
-use silo_transport::{Conn, EndpointAddr, Identity, Net, NetOptions, RelayConfig, RemoteConn, TransportAddr, Unreachable};
+use silo_transport::{Conn, EndpointAddr, Identity, Net, NetOptions, RELAYS, RelayConfig, RemoteConn, TransportAddr, Unreachable};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 
@@ -187,4 +187,55 @@ async fn pinned_connection_stays_on_dialed_path() {
     };
     assert!(*selected);
     assert!(*rtt >= Duration::from_millis(45), "rtt {rtt:?}");
+}
+
+/// Dials `addr` and sends a frame each way.
+async fn ping(client: &Net, server: &mut silo_transport::CtlIncoming, addr: EndpointAddr) -> RemoteConn {
+    let rc = timeout(Duration::from_secs(30), client.dial(addr)).await.expect("dial in time").unwrap();
+    let mut out = rc.open_stream().await.unwrap();
+    write_frame(&mut out, 1, b"hello").await;
+    let (_src, mut first) = timeout(T, server.next()).await.unwrap().unwrap();
+    assert_eq!(timeout(T, read_frame(&mut first)).await.unwrap(), (1, b"hello".to_vec()));
+    write_frame(&mut first, 2, b"welcome").await;
+    assert_eq!(timeout(T, read_frame(&mut out)).await.unwrap(), (2, b"welcome".to_vec()));
+    rc
+}
+
+/// Each of our relays carries a connection between two endpoints that only
+/// know the relay's address.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the internet: our relays"]
+async fn live_each_relay_carries_a_connection() {
+    for url in RELAYS {
+        let mut server = Net::bind(&Identity::ephemeral(), RelayConfig::Custom(url.parse().unwrap()), false).await.unwrap();
+        let (mut incoming, _tunnels) = server.serve(4).unwrap();
+        timeout(Duration::from_secs(20), server.online()).await.unwrap_or_else(|_| panic!("{url} did not answer"));
+        let client = Net::bind(&Identity::ephemeral(), RelayConfig::Default, false).await.unwrap();
+        let rc = ping(&client, &mut incoming, EndpointAddr::new(server.id()).with_relay_url(url.parse().unwrap())).await;
+        eprintln!("{url}: {:?}", rc.path_summary());
+        client.close().await.unwrap();
+        server.close().await.unwrap();
+    }
+}
+
+/// The default endpoint's home is one of our relays, and a peer that saved
+/// its address when its home was one of n0's still finds it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the internet: our relays and n0's address lookup"]
+async fn live_an_address_with_an_old_relay_still_connects() {
+    let mut server = Net::bind(&Identity::ephemeral(), RelayConfig::Default, false).await.unwrap();
+    let (mut incoming, _tunnels) = server.serve(4).unwrap();
+    timeout(Duration::from_secs(20), server.online()).await.expect("a home relay");
+    let addr = server.addr();
+    let home = addr.relay_urls().next().expect("a relay url").to_string();
+    assert!(RELAYS.iter().any(|url| home.trim_end_matches('/').trim_end_matches('.') == *url), "{home}");
+    // The server publishes its address in the background.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let client = Net::bind(&Identity::ephemeral(), RelayConfig::Default, false).await.unwrap();
+    let old = EndpointAddr::new(server.id()).with_relay_url("https://aps1-1.relay.n0.iroh.link".parse().unwrap());
+    let rc = ping(&client, &mut incoming, old).await;
+    eprintln!("home {home}: {:?}", rc.path_summary());
+    client.close().await.unwrap();
+    server.close().await.unwrap();
 }

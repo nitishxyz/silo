@@ -13,7 +13,8 @@ pub use iroh::endpoint::{Path, PathList};
 pub use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 pub use login::{ADDR_PREFIX, LOGIN_PREFIX, LoginTicket, MAX_ACCOUNT_LEN, decode_addr, encode_addr, valid_account};
 pub use net::{
-    CTL_ALPN, CtlIncoming, LOGIN_ALPN, LoginIncoming, Net, NetOptions, PathInfo, RelayConfig, RemoteConn, TUNNEL_ALPN, TunnelIncoming, Unreachable,
+    CTL_ALPN, CtlIncoming, LOGIN_ALPN, LoginIncoming, Net, NetOptions, PathInfo, RELAYS, RelayConfig, RemoteConn, TUNNEL_ALPN, TunnelIncoming,
+    Unreachable,
 };
 pub use share::{SHARE_ORIGIN, SHARE_PREFIX, ShareTicket};
 pub use stream::{AsyncStream, BiStream, Conn, Stream};
