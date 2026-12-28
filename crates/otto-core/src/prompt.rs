@@ -1,5 +1,5 @@
 use std::path::Path;
-pub(crate) fn assemble(root: &Path, cwd: &Path, user: &Path, agent: &str) -> Vec<String> {
+pub(crate) fn assemble(root: &Path, cwd: &Path, user: &Path, agent: &str, child: bool) -> Vec<String> {
     let date = std::process::Command::new("date")
         .arg("+%Y-%m-%d")
         .output()
@@ -28,5 +28,10 @@ pub(crate) fn assemble(root: &Path, cwd: &Path, user: &Path, agent: &str) -> Vec
             skills.iter().map(|s| format!("{}: {}", s.name, s.description)).collect::<Vec<_>>().join("\n")
         ));
     }
+    prompt.push(if child {
+        "You are a worker. Do the assigned task yourself, without delegating or launching other agents. Stay within scope and report results, checks and blockers to the parent."
+    } else {
+        "You own the user conversation, coordination, verification and final answer. Handle simple tasks directly. For parallel work, assign distinct, bounded tasks to workers before starting them. Never delegate coordination or repeat a worker's assignment. Work on independent tasks while results arrive; if nothing remains, end the turn instead of polling. Integrate the results yourself."
+    }.into());
     prompt
 }

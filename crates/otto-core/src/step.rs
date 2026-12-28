@@ -12,6 +12,19 @@ use otto_tools::{ToolCx, ToolOutput};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) fn model_name(live: &Live) -> String {
+    if live.row.provider == "anthropic" || live.row.model.starts_with("claude-") { "Claude".into() } else { live.row.model.clone() }
+}
+
+pub(crate) fn rejection(live: &Live, reason: &FinishReason, task: &str) -> Result<()> {
+    let action = match reason {
+        FinishReason::Refusal => "declined",
+        FinishReason::ContentFilter => "blocked",
+        _ => return Ok(()),
+    };
+    Err(Error::Invalid(format!("{} {action} {task}.", model_name(live))))
+}
+
 pub(crate) async fn run(cx: Arc<Context>, input: QueuedInput, turn: i64, cancel: CancellationToken) -> Result<()> {
     cx.emit(Event::TurnStarted { turn }, Projection::TurnStatus(otto_store::TurnStatus::Running), turn, 0).await?;
     let snapshot = turn_snapshot(&cx, turn).await;
@@ -673,7 +686,7 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
             noted(
                 cx.runtime.mention_models().as_deref(),
                 &cx.cwd(),
-                crate::compaction::trim(cx.items().await?, live.model.info().caps.context_window),
+                crate::compaction::trim(cx.items().await?, live.model.info().caps.context_window, &live.row.provider),
             ),
             live.model.info().caps.vision,
         );
@@ -841,6 +854,10 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
             threshold_done(&cx, &item, through, turn, step).await?;
         }
         settle(&cx, &live, &item, &lookup, &usage, turn, step).await?;
+        rejection(&live, &reason, "this request")?;
+        if reason == FinishReason::Stop && item.parts.is_empty() {
+            return Err(Error::Invalid(format!("{} stopped without returning a response.", model_name(&live))));
+        }
         let calls = item.tool_calls().map(|(id, name, value)| (id.to_owned(), name.to_owned(), value.clone())).collect::<Vec<_>>();
         if calls.is_empty() {
             if reason == FinishReason::Other("compaction".into()) && item.parts.iter().any(|p| matches!(p, Part::Compaction { .. })) {

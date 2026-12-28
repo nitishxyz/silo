@@ -188,7 +188,7 @@ A finished child turn (`done`, `error`, or `interrupted` by a restart) is pushed
 once to the parent's outbox, versioned by the child's turn, then the parent is
 woken; its actor is opened when it is not running. Delivery commits the system
 item and its acknowledgement in one transaction (`Store::append_delivering`), so
-an entry is never delivered twice. Forks are not subagents. Limits: depth 2, four
+an entry is never delivered twice. Forks are not subagents. Limits: depth 1, four
 running children per parent.
 
 ## Hardening status

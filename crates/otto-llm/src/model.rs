@@ -16,6 +16,10 @@ pub trait Model: Send + Sync {
     /// Start one model call. Cancelling `cx.cancel` ends the stream with an
     /// `ErrorClass::Cancelled` error and closes the connection.
     async fn stream(&self, req: Request, cx: CallCx) -> Result<EventStream, LlmError>;
+    /// Refresh stored credentials before committing a provider switch, without sending history.
+    async fn prepare_auth(&self) -> Result<(), LlmError> {
+        Ok(())
+    }
     async fn count_tokens(&self, _req: &Request) -> Result<Option<u64>, LlmError> {
         Ok(None)
     }

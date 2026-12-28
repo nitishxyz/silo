@@ -339,7 +339,13 @@ pub(crate) async fn spawn(runtime: Runtime, row: otto_store::Session) -> Result<
     let project = row.project_id.clone();
     let root = runtime.db(move |s| Ok(s.project(&project)?.ok_or(Error::Closed)?.root)).await?;
     let root = std::path::PathBuf::from(root);
-    let system = crate::prompt::assemble(&root, std::path::Path::new(&row.cwd), &runtime.0.config.user_config_dir, &row.agent);
+    let system = crate::prompt::assemble(
+        &root,
+        std::path::Path::new(&row.cwd),
+        &runtime.0.config.user_config_dir,
+        &row.agent,
+        crate::subagents::subagent(&row),
+    );
     let mode = crate::runtime::policy_mode(crate::runtime::approval_mode(&row.meta));
     let policy = otto_tools::policy::Policy::load(&root.join(".otto/rules.json"), &runtime.0.config.user_config_dir.join("rules.json"), mode)
         .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -518,6 +524,11 @@ async fn configure(cx: &Context, state: &mut Pending, turn: i64, change: crate::
     } else {
         live.model.clone()
     };
+    if provider != current.provider {
+        tokio::time::timeout(std::time::Duration::from_secs(10), model.prepare_auth())
+            .await
+            .map_err(|_| Error::Invalid(format!("{provider} sign-in check timed out; provider unchanged")))??;
+    }
     let mut meta = if current.meta.is_object() { current.meta.clone() } else { serde_json::json!({}) };
     let mut system = live.system.clone();
     if agent_changed || model_changed || change.reset_effort {
@@ -541,7 +552,7 @@ async fn configure(cx: &Context, state: &mut Pending, turn: i64, change: crate::
             if let Some(mode) = agent.approval_mode {
                 meta["approval_mode"] = serde_json::to_value(mode)?;
             }
-            system = crate::prompt::assemble(&cx.root(), std::path::Path::new(&current.cwd), user, &agent_name);
+            system = crate::prompt::assemble(&cx.root(), std::path::Path::new(&current.cwd), user, &agent_name, crate::subagents::subagent(current));
         }
     }
     if let Some(effort) = change.effort {
@@ -554,7 +565,7 @@ async fn configure(cx: &Context, state: &mut Pending, turn: i64, change: crate::
     let id = cx.row.id.clone();
     let root = moved.as_ref().map_or_else(|| live.root.clone(), |p| p.root.clone().into());
     if let Some(project) = &moved {
-        system = crate::prompt::assemble(&root, &root, user, &agent_name);
+        system = crate::prompt::assemble(&root, &root, user, &agent_name, crate::subagents::subagent(current));
         state.policy = otto_tools::policy::Policy::load(&root.join(".otto/rules.json"), &user.join("rules.json"), state.policy.mode)
             .map_err(|e| Error::Invalid(e.to_string()))?;
         // Earlier calls and their results name the old folder: the model is told it moved.

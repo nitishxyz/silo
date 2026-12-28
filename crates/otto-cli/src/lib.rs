@@ -140,7 +140,6 @@ pub(crate) fn self_args(args: &[&str]) -> Vec<String> {
 
 /// Run the CLI with `args` as its argv. `args[0]` is the program; exactly `otto`
 /// means the `silo otto` embedding, whose own child processes run `<exe> otto …`.
-#[must_use]
 pub fn main_from(args: Vec<OsString>) -> ExitCode {
     let embedded = args.first().is_some_and(|a| a == "otto");
     let _ = SELF_PREFIX.set(if embedded { vec!["otto".into()] } else { Vec::new() });

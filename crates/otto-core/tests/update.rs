@@ -41,6 +41,12 @@ impl Model for Scripted {
     fn info(&self) -> &ModelInfo {
         &self.info
     }
+    async fn prepare_auth(&self) -> std::result::Result<(), LlmError> {
+        if self.info.provider.as_str() == "expired" {
+            return Err(LlmError::new(ErrorClass::Auth, "sign in again"));
+        }
+        Ok(())
+    }
     async fn stream(&self, request: Request, _: CallCx) -> std::result::Result<EventStream, LlmError> {
         self.requests.lock().unwrap().push(request);
         Ok(match self.scripts.lock().unwrap().pop_front() {
@@ -57,6 +63,10 @@ struct Models {
 }
 impl ModelResolver for Models {
     fn resolve(&self, provider: &str, model: &str) -> Result<Arc<dyn Model>> {
+        if let Some(m) = self.models.iter().find(|m| m.info.provider.as_str() == provider && m.info.id == model) {
+            self.resolved.fetch_add(1, Ordering::SeqCst);
+            return Ok(m.clone());
+        }
         if provider != "test" {
             return Err(LlmError::new(ErrorClass::Auth, format!("run `otto-silo auth login {provider}`")).into());
         }
@@ -394,5 +404,24 @@ async fn moving_an_idle_session_runs_its_next_turn_in_the_new_folder() {
     s.prompt(vec![InputPart::Text { text: "wait".into() }], Delivery::Queue).await.unwrap();
     eventually("busy", async || s.view().await.unwrap().info.status == otto_proto::SessionStatus::Busy).await;
     assert!(f.runtime.configure(&s.id, to(&f.dir.path().to_string_lossy())).await.is_err(), "busy");
+    f.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn switching_providers_preserves_chat_and_checks_auth_before_commit() {
+    let a = Scripted::new("a", false, None, vec![text("answer one")]);
+    let mut b = Scripted::new("b", false, None, vec![text("answer two")]);
+    Arc::get_mut(&mut b).unwrap().info.provider = "second".into();
+    let mut expired = Scripted::new("c", false, None, vec![]);
+    Arc::get_mut(&mut expired).unwrap().info.provider = "expired".into();
+    let f = fixture(vec![a, b.clone(), expired]).await;
+    let s = f.session(CreateSession::default()).await;
+    turn(&f.runtime, &s).await;
+    let change = |provider: &str, model: &str| Configure { provider: Some(provider.into()), model: Some(model.into()), ..Default::default() };
+    assert!(f.runtime.configure(&s.id, change("expired", "c")).await.unwrap_err().to_string().contains("sign in again"));
+    assert_eq!(s.view().await.unwrap().info.provider, "test");
+    f.runtime.configure(&s.id, change("second", "b")).await.unwrap();
+    turn(&f.runtime, &s).await;
+    assert_eq!(b.requests()[0].items.iter().map(Item::text).collect::<Vec<_>>(), ["fix the login bug", "answer one", "fix the login bug"]);
     f.runtime.shutdown().await.unwrap();
 }

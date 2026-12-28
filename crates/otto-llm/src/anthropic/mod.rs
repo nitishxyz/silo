@@ -191,6 +191,9 @@ mod client {
         fn info(&self) -> &ModelInfo {
             &self.config.model
         }
+        async fn prepare_auth(&self) -> Result<(), LlmError> {
+            self.config.auth.current().await.map(drop)
+        }
         async fn stream(&self, req: Request, cx: CallCx) -> Result<EventStream, LlmError> {
             let (body, betas) = self.prepare(&req)?;
             let model = body["model"].as_str().unwrap_or_default().to_owned();

@@ -22,8 +22,6 @@ use otto_proto::{Delivery, Event, InputPart, SessionStatus};
 use otto_store::Projection;
 use serde_json::{Value, json};
 
-/// Nesting below the top-level session.
-pub(crate) const MAX_DEPTH: usize = 2;
 /// Children of one parent that may run at the same time.
 pub(crate) const MAX_RUNNING: usize = 4;
 const RESULT_LIMIT: usize = 16 * 1024;
@@ -42,6 +40,9 @@ fn summary(row: &otto_store::Session) -> Value {
 }
 
 pub(crate) async fn call(cx: &Context, input: Value) -> Result<String> {
+    if subagent(&cx.row) {
+        return Err(Error::Invalid("Only the main session can delegate".into()));
+    }
     let id = cx.row.id.clone();
     let children: Vec<_> = cx.runtime.db(move |s| Ok(s.children(&id)?)).await?.into_iter().filter(subagent).collect();
     let action = input["action"].as_str().unwrap_or("");
@@ -81,22 +82,6 @@ pub(crate) async fn call(cx: &Context, input: Value) -> Result<String> {
                 .await?;
                 return Ok(json!({"session_id":child,"status":"started"}).to_string());
             }
-            let id = cx.row.id.clone();
-            let depth = cx
-                .runtime
-                .db(move |s| {
-                    let mut depth = 0;
-                    let mut row = s.session(&id)?;
-                    while let Some(current) = row.filter(subagent) {
-                        depth += 1;
-                        row = s.session(current.parent_id.as_deref().unwrap_or_default())?;
-                    }
-                    Ok(depth)
-                })
-                .await?;
-            if depth >= MAX_DEPTH {
-                return Err(Error::Invalid("subagent depth limit reached; do the task yourself".into()));
-            }
             let agents = crate::agents::discover(&cx.root(), &cx.runtime.0.config.user_config_dir);
             let names = || agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
             let name =
@@ -129,7 +114,7 @@ pub(crate) async fn call(cx: &Context, input: Value) -> Result<String> {
                 0,
             )
             .await?;
-            Ok(json!({"session_id":child.id,"agent":name,"status":"started","note":"The result arrives as a system message when the child finishes; keep working meanwhile."}).to_string())
+            Ok(json!({"session_id":child.id,"agent":name,"status":"started","note":"The result arrives as a system message when the child finishes; do only independent work meanwhile."}).to_string())
         }
         "list" => Ok(Value::Array(children.iter().map(summary).collect()).to_string()),
         _ => {

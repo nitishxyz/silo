@@ -245,6 +245,9 @@ mod client {
         fn info(&self) -> &ModelInfo {
             &self.config.model
         }
+        async fn prepare_auth(&self) -> Result<(), LlmError> {
+            self.config.auth.current().await.map(drop)
+        }
         async fn stream(&self, mut req: Request, cx: CallCx) -> Result<EventStream, LlmError> {
             if req.model.is_empty() {
                 req.model = self.config.model.id.clone();

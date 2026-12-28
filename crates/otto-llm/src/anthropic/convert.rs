@@ -270,6 +270,7 @@ fn part_block(part: &Part, provider: &str) -> Result<Option<Value>, LlmError> {
         Part::Document(media) => Some(media_block("document", media)?),
         Part::Audio(_) => return Err(LlmError::new(ErrorClass::InvalidRequest, "Anthropic does not support audio input")),
         Part::ToolCall { call_id, name, input, kind, .. } if *kind != crate::CallKind::Hosted => {
+            let input = if *kind == crate::CallKind::Custom { json!({"input":input}) } else { input.clone() };
             Some(json!({"type":"tool_use","id":call_id,"name":name,"input":input}))
         }
         Part::ToolResult { call_id, content, is_error } => {

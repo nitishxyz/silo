@@ -130,6 +130,10 @@ async fn child_completion_wakes_a_parent_whose_actor_is_closed() {
     let child = runtime.session(&child.id).await.unwrap();
     say(&child, "inspect", Delivery::Queue).await;
     let view = until(&runtime, &parent.id, |v| v.items.last().is_some_and(|i| i.text() == "parent incorporated")).await;
+    let requests = model.requests.lock().unwrap().clone();
+    assert!(!requests[0].tools.iter().any(|t| t.name == "subagent"));
+    assert!(requests[0].system.join(" ").contains("You are a worker"));
+    assert!(requests[1].tools.iter().any(|t| t.name == "subagent"));
     assert_eq!(deliveries(&view), 1);
     assert!(serde_json::to_string(&view.items).unwrap().contains("child result"));
     let (events, _) = runtime.subscribe(&parent.id, 0).await.unwrap();
@@ -1097,7 +1101,7 @@ async fn threshold_compaction_in_a_step_streams_under_its_item() {
 async fn a_failed_or_stopped_compaction_says_so() {
     // An empty summary fails a manual compaction.
     let dir = tempfile::tempdir().unwrap();
-    let model = Scripted::new(vec![text("first"), text("  ")]);
+    let model = Scripted::new(vec![text("first"), text("  "), text("")]);
     let runtime = Runtime::new(config(dir.path(), Store::open_in_memory().unwrap(), model.clone())).await.unwrap();
     let project = runtime.open_project(dir.path()).await.unwrap();
     let s = runtime.create_session(CreateSession { project_id: project.id.clone(), cwd: dir.path().into(), ..Default::default() }).await.unwrap();
@@ -1132,5 +1136,45 @@ async fn a_failed_or_stopped_compaction_says_so() {
     let id = events[0].strip_prefix("started auto ").unwrap().to_owned();
     assert_eq!(events[1], format!("failed {id} Stopped true"));
     assert_eq!(text, "Goal");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn refusal_after_a_tool_is_not_success_or_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reply = text("Partial reply");
+    *reply.last_mut().unwrap() = StreamEvent::Finish { reason: FinishReason::Refusal, response_id: None };
+    let model = Scripted::new(vec![full_step(), reply]);
+    let (runtime, s, events) = turn(dir.path(), model.clone(), SessionDefaults { model: Some("claude-opus-5-6".into()), ..Default::default() }).await;
+    assert!(events.iter().any(|(_, e)| matches!(e,Event::Error { message, retryable:false, .. } if message == "Claude declined this request.")));
+    assert!(events.iter().any(|(_, e)| matches!(e, Event::TurnFinished { status: otto_proto::TurnStatus::Error, .. })));
+    assert_eq!(s.view().await.unwrap().items.last().unwrap().text(), "Partial reply");
+    assert_eq!(model.requests.lock().unwrap().len(), 2);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_empty_stop_is_not_a_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Scripted::new(vec![vec![StreamEvent::Finish { reason: FinishReason::Stop, response_id: None }]]);
+    let (runtime, _, events) = turn(dir.path(), model, SessionDefaults::default()).await;
+    assert!(events.iter().any(|(_, e)| matches!(e,Event::Error {message,..} if message.contains("without returning a response"))));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_compaction_retries_blank_once_but_not_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Scripted::new(vec![
+        text("chat answer"),
+        text(""),
+        text("handoff"),
+        vec![StreamEvent::Finish { reason: FinishReason::Refusal, response_id: None }],
+    ]);
+    let (runtime, s, _) = turn(dir.path(), model.clone(), SessionDefaults::default()).await;
+    s.compact().await.unwrap();
+    assert!(s.compact().await.unwrap_err().to_string().contains("declined the compaction request"));
+    assert_eq!(checkpoint_ids(&s.view().await.unwrap().items).len(), 1);
+    assert_eq!(model.requests.lock().unwrap().len(), 4);
     runtime.shutdown().await.unwrap();
 }
