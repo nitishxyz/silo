@@ -77,7 +77,7 @@ fn projects_sessions_and_settings() {
     assert!(store.update_session("missing", SessionUpdate::default()).is_err());
     let conn = rusqlite::Connection::open(&path).unwrap();
     assert_eq!(conn.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).unwrap(), "wal");
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
     drop(store);
     assert!(Store::open(&path).unwrap().session(&first.id).unwrap().is_some());
 }
@@ -104,7 +104,7 @@ fn atomic_append_order_and_usage_replacement() {
                 Projection::Usage(UsageRecord {
                     provider: "test".into(),
                     model: "model".into(),
-                    usage: Usage { input: count, output: 5, cache_read: 3, cache_write: 2, reasoning: 1 },
+                    usage: Usage { input: count, output: 5, cache_read: 3, cache_write: 2, reasoning: 1, cache_write_1h: 0 },
                     cost_usd: 0.5,
                 }),
             )
@@ -347,7 +347,7 @@ fn turn_usage_sums_each_turns_steps_under_its_reply() {
         Projection::Usage(UsageRecord {
             provider: "test".into(),
             model: "model".into(),
-            usage: Usage { input, output: 10, cache_read, cache_write: 1, reasoning: 2 },
+            usage: Usage { input, output: 10, cache_read, cache_write: 1, reasoning: 2, cache_write_1h: 0 },
             cost_usd,
         })
     };
@@ -363,7 +363,8 @@ fn turn_usage_sums_each_turns_steps_under_its_reply() {
     // A turn whose reply isn't written yet.
     store.append(&id, at(2, 1, "usage"), usage(7, 0, 0.0)).unwrap();
     let turns = store.turn_usage(&id).unwrap();
-    let first = UsageTotals { usage: Usage { input: 105, output: 20, cache_read: 95, cache_write: 2, reasoning: 4 }, cost_usd: 0.75 };
+    let first =
+        UsageTotals { usage: Usage { input: 105, output: 20, cache_read: 95, cache_write: 2, reasoning: 4, cache_write_1h: 0 }, cost_usd: 0.75 };
     assert_eq!(turns[0], (1, Some("r1".into()), first));
     assert_eq!((turns[1].0, turns[1].1.as_deref(), turns[1].2.usage.input), (2, None, 7));
     assert_eq!(turns.len(), 2);

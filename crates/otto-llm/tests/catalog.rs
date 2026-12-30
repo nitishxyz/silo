@@ -305,7 +305,7 @@ fn capabilities_and_efforts_come_from_source() {
 }
 
 fn usage(input: u64, output: u64, cache_read: u64, cache_write: u64) -> otto_llm::Usage {
-    otto_llm::Usage { input, output, cache_read, cache_write, reasoning: 0 }
+    otto_llm::Usage { input, output, cache_read, cache_write, reasoning: 0, cache_write_1h: 0 }
 }
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9

@@ -620,9 +620,9 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT input,output,cache_read,cache_write,reasoning FROM usage WHERE session_id=? ORDER BY turn DESC,step DESC,rowid DESC LIMIT 1",
+                "SELECT input,output,cache_read,cache_write,reasoning,cache_write_1h FROM usage WHERE session_id=? ORDER BY turn DESC,step DESC,rowid DESC LIMIT 1",
                 [session_id],
-                |r| Ok(Usage { input: r.get(0)?, output: r.get(1)?, cache_read: r.get(2)?, cache_write: r.get(3)?, reasoning: r.get(4)? }),
+                |r| Ok(Usage { input: r.get(0)?, output: r.get(1)?, cache_read: r.get(2)?, cache_write: r.get(3)?, reasoning: r.get(4)?, cache_write_1h: r.get(5)? }),
             )
             .optional()?)
     }
@@ -630,8 +630,8 @@ impl Store {
     /// # Errors
     /// Returns database errors, including integer overflow.
     pub fn usage_totals(&self, session_id: &str) -> Result<UsageTotals> {
-        Ok(self.connection.query_row("SELECT coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0),coalesce(sum(cache_write),0),coalesce(sum(reasoning),0),coalesce(sum(cost_usd),0) FROM usage WHERE session_id=?",[session_id],|r| Ok(UsageTotals {
-            usage:Usage { input:r.get(0)?,output:r.get(1)?,cache_read:r.get(2)?,cache_write:r.get(3)?,reasoning:r.get(4)? },cost_usd:r.get(5)?
+        Ok(self.connection.query_row("SELECT coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0),coalesce(sum(cache_write),0),coalesce(sum(reasoning),0),coalesce(sum(cost_usd),0),coalesce(sum(cache_write_1h),0) FROM usage WHERE session_id=?",[session_id],|r| Ok(UsageTotals {
+            usage:Usage { input:r.get(0)?,output:r.get(1)?,cache_read:r.get(2)?,cache_write:r.get(3)?,reasoning:r.get(4)?,cache_write_1h:r.get(6)? },cost_usd:r.get(5)?
         }))?)
     }
 
@@ -652,19 +652,26 @@ impl Store {
     fn usage_query(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<UsageRow>> {
         // A step is dated by its turn's start; a row without a turn (none recorded) by its turn's last event.
         let sql = format!(
-            "SELECT * FROM (SELECT u.session_id,u.turn,u.step,u.provider,u.model,u.input,u.output,u.cache_read,u.cache_write,u.reasoning,u.cost_usd,\
+            "SELECT * FROM (SELECT u.session_id,u.turn,u.step,u.provider,u.model,u.input,u.output,u.cache_read,u.cache_write,u.reasoning,u.cost_usd,u.cache_write_1h,\
              coalesce(t.started_at,(SELECT max(e.at) FROM events e WHERE e.session_id=u.session_id AND e.turn=u.turn),0) AS at \
              FROM usage u LEFT JOIN turns t ON t.session_id=u.session_id AND t.turn=u.turn) u WHERE {filter} ORDER BY at,u.session_id,u.turn,u.step"
         );
         let mut stmt = self.connection.prepare(&sql)?;
         Ok(stmt
             .query_map(params, |r| {
-                let usage = Usage { input: r.get(5)?, output: r.get(6)?, cache_read: r.get(7)?, cache_write: r.get(8)?, reasoning: r.get(9)? };
+                let usage = Usage {
+                    input: r.get(5)?,
+                    output: r.get(6)?,
+                    cache_read: r.get(7)?,
+                    cache_write: r.get(8)?,
+                    reasoning: r.get(9)?,
+                    cache_write_1h: r.get(11)?,
+                };
                 Ok(UsageRow {
                     session_id: r.get(0)?,
                     turn: r.get(1)?,
                     step: r.get(2)?,
-                    at: r.get(11)?,
+                    at: r.get(12)?,
                     record: UsageRecord { provider: r.get(3)?, model: r.get(4)?, usage, cost_usd: r.get(10)? },
                 })
             })?
@@ -677,13 +684,20 @@ impl Store {
     /// Returns database errors, including integer overflow.
     pub fn turn_usage(&self, session_id: &str) -> Result<Vec<(i64, Option<String>, UsageTotals)>> {
         let mut stmt = self.connection.prepare(
-            "SELECT u.turn,sum(u.input),sum(u.output),sum(u.cache_read),sum(u.cache_write),sum(u.reasoning),sum(u.cost_usd) FROM usage u WHERE u.session_id=?1 GROUP BY u.turn ORDER BY u.turn",
+            "SELECT u.turn,sum(u.input),sum(u.output),sum(u.cache_read),sum(u.cache_write),sum(u.reasoning),sum(u.cost_usd),sum(u.cache_write_1h) FROM usage u WHERE u.session_id=?1 GROUP BY u.turn ORDER BY u.turn",
         )?;
         let mut replies = self.last_replies(session_id)?;
         Ok(stmt
             .query_map([session_id], |r| {
                 let turn = r.get(0)?;
-                let usage = Usage { input: r.get(1)?, output: r.get(2)?, cache_read: r.get(3)?, cache_write: r.get(4)?, reasoning: r.get(5)? };
+                let usage = Usage {
+                    input: r.get(1)?,
+                    output: r.get(2)?,
+                    cache_read: r.get(3)?,
+                    cache_write: r.get(4)?,
+                    reasoning: r.get(5)?,
+                    cache_write_1h: r.get(7)?,
+                };
                 Ok((turn, replies.remove(&turn), UsageTotals { usage, cost_usd: r.get(6)? }))
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -951,7 +965,7 @@ fn append_tx(tx: &Transaction<'_>, id: &str, event: &EventRecord, projection: &P
                 return Err(Error::InvalidTransition("cost must be finite and nonnegative".into()));
             }
             let u = &record.usage;
-            tx.execute("INSERT INTO usage VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(session_id,turn,step,provider,model) DO UPDATE SET input=excluded.input,output=excluded.output,cache_read=excluded.cache_read,cache_write=excluded.cache_write,reasoning=excluded.reasoning,cost_usd=excluded.cost_usd",params![id,event.turn,event.step,record.provider,record.model,u.input,u.output,u.cache_read,u.cache_write,u.reasoning,record.cost_usd])?;
+            tx.execute("INSERT INTO usage VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(session_id,turn,step,provider,model) DO UPDATE SET input=excluded.input,output=excluded.output,cache_read=excluded.cache_read,cache_write=excluded.cache_write,reasoning=excluded.reasoning,cost_usd=excluded.cost_usd,cache_write_1h=excluded.cache_write_1h",params![id,event.turn,event.step,record.provider,record.model,u.input,u.output,u.cache_read,u.cache_write,u.reasoning,record.cost_usd,u.cache_write_1h])?;
         }
         Projection::TurnStatus(status) => {
             let finished = if *status == TurnStatus::Running { None } else { Some(at) };

@@ -28,7 +28,7 @@ struct FakeTerminal(Arc<Fake>);
 
 #[async_trait::async_trait]
 impl Terminals for FakeTerminals {
-    async fn start(&self, command: &str, _: &Path, env: &[(&str, &str)], _: bool, _: &ToolCx) -> Result<Option<Arc<dyn Terminal>>, ToolError> {
+    async fn start(&self, command: &str, _: &[String], _: &Path, env: &[(&str, &str)], _: &ToolCx) -> Result<Option<Arc<dyn Terminal>>, ToolError> {
         assert!(env.contains(&("PAGER", "cat")));
         self.0.started.lock().unwrap().push(command.into());
         Ok(Some(Arc::new(FakeTerminal(self.0.clone()))))
@@ -244,4 +244,48 @@ async fn a_job_whose_block_lives_on_is_resumed_after_a_restart() {
     let listed = jobs.list("ses").await;
     assert_eq!((listed[0].job_id.as_str(), listed[0].block_id.as_deref(), listed[0].started_at), ("job-1", Some("b1"), 7));
     assert_eq!(delivered(&mail).await, "Background shell job-1 (`cargo build`) in block b1 exited with code 0.\nok");
+}
+
+#[tokio::test]
+async fn a_long_command_moves_to_the_background_by_itself() {
+    let after = Duration::from_millis(200);
+    // Through pipes.
+    let (_, _, mail, cx, _dir) = setup(vec![]);
+    let shell = Shell::default().background_after(after);
+    let out = shell.call(json!({"command":"printf early; sleep 0.6; printf late"}), cx.clone()).await.unwrap();
+    let id = out.metadata["job_id"].as_str().unwrap().to_owned();
+    assert_eq!((out.is_error, out.metadata["detached"].clone()), (false, json!(false)));
+    assert!(out.joined_text().starts_with(&format!("Started {id}: still running, so it moved to the background.")), "{}", out.joined_text());
+    assert!(delivered(&mail).await.ends_with("exited with code 0.\nearlylate"));
+    // Its own timeout still holds there.
+    let out = shell.call(json!({"command":"sleep 10","timeout_ms":500}), cx.clone()).await.unwrap();
+    assert_eq!(out.metadata["background"], true);
+    assert!(delivered(&mail).await.contains("was stopped (timeout)"));
+    // A short one just returns.
+    assert_eq!(shell.call(json!({"command":"echo hi"}), cx.clone()).await.unwrap().joined_text(), "hi\n");
+    // Nobody to tell later: it stays in the foreground.
+    let mut alone = cx;
+    alone.mailbox = None;
+    assert_eq!(shell.call(json!({"command":"sleep 0.4; echo hi"}), alone).await.unwrap().joined_text(), "hi\n");
+    // In a terminal.
+    let (shell, fake, mail, cx, _dir) = setup(vec![]);
+    let out = shell.background_after(after).call(json!({"command":"cargo test"}), cx).await.unwrap();
+    assert_eq!((out.metadata["background"].clone(), out.metadata["block_id"].clone()), (json!(true), json!("b1")));
+    assert!(!*fake.stopped.lock().unwrap() && mail.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_finished_command_does_not_wait_for_what_it_left_running() {
+    let (_, _, _, cx, _dir) = setup(vec![]);
+    let started = std::time::Instant::now();
+    let out = Shell::default().call(json!({"command":"sleep 20 & echo done"}), cx.clone()).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(
+        !out.is_error && out.joined_text().starts_with("done\n") && out.joined_text().contains("left a program running"),
+        "{}",
+        out.joined_text()
+    );
+    // All of a fast, large output still arrives.
+    let out = Shell::default().call(json!({"command":"seq 1 200000 | tail -c 20; exit 0"}), cx).await.unwrap();
+    assert!(out.joined_text().ends_with("200000\n"));
 }

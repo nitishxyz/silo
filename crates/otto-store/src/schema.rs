@@ -90,4 +90,6 @@ CREATE TABLE blob_candidates (sha256 TEXT PRIMARY KEY) WITHOUT ROWID;
     (6, ""),
     // Large blobs as files (`files`): what is left to move.
     (7, ""),
+    // Anthropic's one-hour cache writes, priced apart.
+    (8, "ALTER TABLE usage ADD COLUMN cache_write_1h INTEGER NOT NULL DEFAULT 0;"),
 ];

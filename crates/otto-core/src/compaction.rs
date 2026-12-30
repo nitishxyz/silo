@@ -176,13 +176,15 @@ pub(crate) fn edit(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
 }
 
 /// Bytes of the oldest results to clear: none up to `budget`; past it, enough
-/// to leave about 60% of the budget, in steps of 40% of the budget, so the
-/// kept results range over 60–100% of the budget between steps.
+/// to leave about 40% of the budget, in steps of 60% of the budget, so the
+/// kept results range over 40–100% of the budget between steps. Each step
+/// makes the provider write most of the prompt to its cache again, so few
+/// large ones cost less than many small ones.
 fn clear_target(total: usize, budget: usize) -> usize {
     if total <= budget {
         return 0;
     }
-    let chunk = (budget * 2 / 5).max(1);
+    let chunk = (budget * 3 / 5).max(1);
     let floor = budget - chunk;
     (total - floor) / chunk * chunk
 }

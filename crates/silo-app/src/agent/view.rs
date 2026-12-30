@@ -3992,7 +3992,7 @@ mod tests {
         assert_eq!(context_label(ContextUse { used: 48_213, window: 0 }), None);
         assert_eq!(context_label(ContextUse { used: 0, window: 200_000 }), None, "blank until something is used");
         let usage = otto_proto::UsageTotals {
-            usage: otto_llm::Usage { input: 1_200_000, output: 84_000, cache_read: 800_000, cache_write: 100_000, reasoning: 0 },
+            usage: otto_llm::Usage { input: 1_200_000, output: 84_000, cache_read: 800_000, cache_write: 100_000, reasoning: 0, cache_write_1h: 0 },
             cost_usd: 0.31,
             ..Default::default()
         };

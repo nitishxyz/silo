@@ -135,7 +135,7 @@ async fn a_reopened_thread_has_each_turns_usage_under_its_reply() {
     let dir = tempfile::tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
     repo(&repo_dir);
-    let used = otto_llm::Usage { input: 100, output: 20, cache_read: 300, cache_write: 5, reasoning: 4 };
+    let used = otto_llm::Usage { input: 100, output: 20, cache_read: 300, cache_write: 5, reasoning: 4, cache_write_1h: 0 };
     let step = vec![otto_llm::StreamEvent::Usage(used.clone()), call("w", "write", serde_json::json!({"path":"a.txt","content":"a\n"}))];
     let t = turn(dir.path(), &repo_dir, vec![step], SessionDefaults::default()).await;
     let view = t.runtime.view(&t.session).await.unwrap();

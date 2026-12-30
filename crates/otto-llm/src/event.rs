@@ -82,6 +82,9 @@ pub struct Usage {
     pub cache_read: u64,
     #[serde(default)]
     pub cache_write: u64,
+    /// The part of `cache_write` kept for an hour (Anthropic), which costs twice the input price.
+    #[serde(default)]
+    pub cache_write_1h: u64,
     /// Reasoning tokens, included in `output`.
     #[serde(default)]
     pub reasoning: u64,
@@ -106,6 +109,7 @@ impl Usage {
         self.output += other.output;
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
+        self.cache_write_1h += other.cache_write_1h;
         self.reasoning += other.reasoning;
     }
 }

@@ -49,7 +49,7 @@ async fn subscription_steps_cost_nothing_but_show_their_api_price_live_and_when_
     let id = entry.info.id.clone();
     // A subscription's model: billed nothing, its list price known.
     let info = ModelInfo { pricing: Some(Pricing::default()), list_pricing: Some(price.clone()), ..entry.info.clone() };
-    let used = Usage { input: 1_000, output: 500, cache_read: 20_000, cache_write: 2_000, reasoning: 0 };
+    let used = Usage { input: 1_000, output: 500, cache_read: 20_000, cache_write: 2_000, reasoning: 0, cache_write_1h: 0 };
     let reply = vec![
         StreamEvent::Usage(used.clone()),
         StreamEvent::PartDone { part: Part::text("done") },

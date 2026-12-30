@@ -312,7 +312,7 @@ pub(crate) fn deep_merge(target: &mut Value, value: Value) {
     }
 }
 fn cache(body: &mut Value, req: &Request, provider: &str) {
-    let control = if req.cache.long_ttl { json!({"type":"ephemeral","ttl":"1h"}) } else { json!({"type":"ephemeral"}) };
+    let control = if req.cache.long_ttl && provider == "anthropic" { json!({"type":"ephemeral","ttl":"1h"}) } else { json!({"type":"ephemeral"}) };
     let protected: Vec<_> = req
         .items
         .iter()

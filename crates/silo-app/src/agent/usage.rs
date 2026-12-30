@@ -437,7 +437,7 @@ mod tests {
     use otto_llm::PlanWindow;
 
     fn usage(input: u64, output: u64, cache_read: u64, cache_write: u64, reasoning: u64) -> Usage {
-        Usage { input, output, cache_read, cache_write, reasoning }
+        Usage { input, output, cache_read, cache_write, reasoning, cache_write_1h: 0 }
     }
 
     #[test]

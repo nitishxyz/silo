@@ -205,7 +205,19 @@ pub(crate) struct Context {
     journal: mpsc::Sender<Journal>,
 }
 /// What a model request is built from; a step takes one snapshot.
+/// A session's checkout.
+pub(crate) trait Checkout {
+    /// Its root: the project's (`project`), or the one a child was started in (`meta.root`, another worktree).
+    fn root(&self, project: &std::path::Path) -> std::path::PathBuf;
+}
+impl Checkout for otto_store::Session {
+    fn root(&self, project: &std::path::Path) -> std::path::PathBuf {
+        self.meta["root"].as_str().map_or_else(|| project.to_path_buf(), Into::into)
+    }
+}
 pub(crate) struct Live {
+    /// The project's folder, whose MCP servers it uses (`root` is another checkout's for a child in a worktree).
+    pub project: std::path::PathBuf,
     pub row: otto_store::Session,
     pub model: Arc<dyn otto_llm::Model>,
     pub system: Vec<String>,
@@ -234,7 +246,7 @@ impl Context {
     }
     pub(crate) fn set_row(&self, row: otto_store::Session) {
         let live = self.live();
-        self.set_live(Live { row, model: live.model.clone(), system: live.system.clone(), root: live.root.clone() });
+        self.set_live(Live { row, model: live.model.clone(), system: live.system.clone(), root: live.root.clone(), project: live.project.clone() });
     }
     /// The project's root now (`session.update` can move it between turns).
     pub fn root(&self) -> std::path::PathBuf {
@@ -342,7 +354,8 @@ pub(crate) async fn spawn(runtime: Runtime, row: otto_store::Session) -> Result<
     });
     let project = row.project_id.clone();
     let root = runtime.db(move |s| Ok(s.project(&project)?.ok_or(Error::Closed)?.root)).await?;
-    let root = std::path::PathBuf::from(root);
+    let project = std::path::PathBuf::from(root);
+    let root = row.root(&project);
     let system = crate::prompt::assemble(
         &root,
         std::path::Path::new(&row.cwd),
@@ -372,7 +385,7 @@ pub(crate) async fn spawn(runtime: Runtime, row: otto_store::Session) -> Result<
     let (deltas, _) = broadcast::channel(4096);
     let busy = Arc::new(Mutex::new(false));
     let handle = SessionHandle { id: row.id.clone(), tx, events: events.clone(), deltas: deltas.clone(), busy: busy.clone() };
-    let live = Mutex::new(Arc::new(Live { row: row.clone(), model, system, root }));
+    let live = Mutex::new(Arc::new(Live { row: row.clone(), model, system, root, project }));
     let cx = Arc::new(Context { runtime, row, live, events, deltas, steer_wake: tokio::sync::Notify::new(), state, journal });
     tokio::spawn(actor(cx, rx, journal_rx, state_rx, pending, busy));
     Ok(handle)
@@ -569,6 +582,9 @@ async fn configure(cx: &Context, state: &mut Pending, turn: i64, change: crate::
     let id = cx.row.id.clone();
     let root = moved.as_ref().map_or_else(|| live.root.clone(), |p| p.root.clone().into());
     if let Some(project) = &moved {
+        if let Some(meta) = meta.as_object_mut() {
+            meta.remove("root");
+        }
         system = crate::prompt::assemble(&root, &root, user, &agent_name, crate::subagents::subagent(current));
         state.policy = otto_tools::policy::Policy::load(&root.join(".otto/rules.json"), &user.join("rules.json"), state.policy.mode)
             .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -607,7 +623,8 @@ async fn configure(cx: &Context, state: &mut Pending, turn: i64, change: crate::
     if agent_changed {
         state.policy.mode = crate::runtime::policy_mode(crate::runtime::approval_mode(&row.meta));
     }
-    cx.set_live(Live { row, model, system, root });
+    let project = if moved.is_some() { root.clone() } else { live.project.clone() };
+    cx.set_live(Live { row, model, system, root, project });
     let _ = cx.events.send(event);
     cx.runtime.changed();
     Ok(info)

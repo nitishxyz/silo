@@ -161,6 +161,17 @@ impl Jobs {
     pub(crate) async fn insert(&self, id: &str, state: Arc<Mutex<JobState>>) -> Result<(), ToolError> {
         let mut jobs = self.jobs.lock().await;
         if jobs.len() >= MAX_JOBS {
+            // Finished ones (their report was delivered) make room, oldest first.
+            let mut done = None;
+            for (id, job) in jobs.iter() {
+                if job.try_lock().is_ok_and(|j| j.result.is_some()) {
+                    done = Some(id.clone());
+                    break;
+                }
+            }
+            done.and_then(|id| jobs.remove(&id));
+        }
+        if jobs.len() >= MAX_JOBS {
             return Err(ToolError::failed("Job limit reached; read completed job output or kill a job"));
         }
         jobs.insert(id.to_owned(), state);

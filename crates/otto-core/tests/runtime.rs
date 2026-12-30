@@ -238,7 +238,7 @@ async fn an_old_session_gets_its_context_from_its_last_step() {
         })
         .unwrap();
     for (turn, input) in [(1, 9_000), (2, 1_000)] {
-        let usage = otto_llm::Usage { input, output: 50, cache_read: 20_000, cache_write: 500, reasoning: 0 };
+        let usage = otto_llm::Usage { input, output: 50, cache_read: 20_000, cache_write: 500, reasoning: 0, cache_write_1h: 0 };
         store
             .append(
                 &row.id,
@@ -277,7 +277,7 @@ async fn an_old_session_gets_its_context_from_its_last_step() {
     assert_eq!(stored.meta["tools"], serde_json::json!(["read"]));
     // Persisted: a later usage record no longer changes it until a step runs.
     {
-        let usage = otto_llm::Usage { input: 5, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 };
+        let usage = otto_llm::Usage { input: 5, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, cache_write_1h: 0 };
         let record = otto_store::UsageRecord { provider: "test".into(), model: "test".into(), usage, cost_usd: 0.0 };
         let event = otto_store::EventRecord { turn: 3, step: 1, kind: "usage".into(), payload: serde_json::Value::Null };
         store.lock().unwrap().append(&row.id, event, otto_store::Projection::Usage(record)).unwrap();
@@ -1722,4 +1722,131 @@ async fn a_childs_question_the_user_answered_first_never_reaches_the_parent() {
     let view = until(&parent, |v| !systems(v, "Subagent completion").is_empty()).await;
     assert!(systems(&view, "Sub-agent \"Check things\"").is_empty());
     r.shutdown().await.unwrap();
+}
+
+/// A runtime with `scripts`, approving everything, and a session in the repo it made at `<dir>/repo`.
+async fn in_repo(scripts: Vec<Vec<StreamEvent>>) -> (tempfile::TempDir, std::path::PathBuf, Runtime, SessionHandle, Arc<ScriptedModel>) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = std::fs::canonicalize(dir.path()).unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("AGENTS.md"), "committed rules").unwrap();
+    std::fs::create_dir(repo.join("sub")).unwrap();
+    std::fs::write(repo.join("sub/a.txt"), "a").unwrap();
+    for args in
+        [&["init", "-q"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "one"]]
+    {
+        assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    }
+    let model = ScriptedModel::new(scripts);
+    let r = Runtime::new(RuntimeConfig {
+        store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+        models: Arc::new(Resolver(model.clone())),
+        state_dir: dir.path().join("state"),
+        user_config_dir: dir.path().join("user"),
+    })
+    .await
+    .unwrap();
+    let project = r.open_project(&repo).await.unwrap();
+    let s = r.create_session(CreateSession { project_id: project.id, cwd: repo.clone(), ..Default::default() }).await.unwrap();
+    (dir, repo, r, s, model)
+}
+/// The text of `s`'s system items once `done` says there are enough.
+async fn system_items(s: &SessionHandle, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let texts: Vec<String> = s
+                .view()
+                .await
+                .unwrap()
+                .items
+                .iter()
+                .flat_map(|i| {
+                    i.parts.iter().filter_map(|p| if let Part::System { text } = p { Some(text.clone()) } else { None }).collect::<Vec<_>>()
+                })
+                .collect();
+            if done(&texts) {
+                return texts;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_child_reports_once_its_background_commands_are_done() {
+    let job = vec![call("bg", "shell", serde_json::json!({"command":"sleep 0.6; printf built","background":true}))];
+    let (_dir, repo, r, parent, model) = in_repo(vec![job, text("still building"), text("it built"), text("noted")]).await;
+    let project = parent.view().await.unwrap().info.project_id;
+    let child = r
+        .create_session(CreateSession {
+            project_id: project,
+            cwd: repo,
+            parent_id: Some(parent.id.clone()),
+            agent: "build".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    prompt(&child).await;
+    let told = system_items(&parent, |t| !t.is_empty()).await;
+    assert_eq!(told.len(), 1, "one report: {told:?}");
+    assert!(told[0].contains("it built") && !told[0].contains("still building"), "{told:?}");
+    // The user's own session keeps its prompt cache for an hour; the child, which works without pauses, does not.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while model.requests.lock().unwrap().len() < 4 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(model.requests.lock().unwrap().iter().map(|r| r.cache.long_ttl).collect::<Vec<_>>(), [false, false, false, true]);
+    r.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn delegate_gives_a_child_its_own_worktree() {
+    let delegate = |input: serde_json::Value| {
+        let mut all = serde_json::json!({"action":"delegate","task":"t","agent":"build","title":"Fix the: parser!"});
+        all.as_object_mut().unwrap().extend(input.as_object().unwrap().clone());
+        vec![call("d", "subagent", all)]
+    };
+    let scripts = vec![delegate(serde_json::json!({"worktree":true})), text("ok"), text("ok"), text("ok")];
+    let (dir, repo, r, parent, _) = in_repo(scripts).await;
+    // Not committed: the worktree doesn't have it.
+    std::fs::write(repo.join("AGENTS.md"), "edited rules").unwrap();
+    let project = parent.view().await.unwrap().info.project_id;
+    prompt(&parent).await;
+    system_items(&parent, |t| t.iter().any(|t| t.contains("Subagent completion"))).await;
+    let children: Vec<_> =
+        r.list_sessions(&project, false).await.unwrap().into_iter().filter(|c| c.parent_id.as_deref() == Some(parent.id.as_str())).collect();
+    assert_eq!(children.len(), 1, "in the parent's project");
+    let cwd = std::path::PathBuf::from(&children[0].cwd);
+    assert_eq!(cwd.parent().unwrap(), repo.with_file_name("repo-wt"));
+    assert!(cwd.file_name().unwrap().to_string_lossy().starts_with("fix-the-parser-"), "{cwd:?}");
+    assert_eq!(std::fs::read_to_string(cwd.join("AGENTS.md")).unwrap(), "committed rules");
+    let result = serde_json::to_string(&parent.view().await.unwrap().items).unwrap();
+    assert!(result.contains("otto/fix-the-parser-") && result.contains("git worktree remove"), "{result}");
+    r.shutdown().await.unwrap();
+    // An existing folder: in the project or a worktree of its repository, nowhere else.
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    for (place, wanted) in [("sub", Some(repo.join("sub"))), (elsewhere.to_str().unwrap(), None)] {
+        let (_dir2, repo2, r, parent, _) = in_repo(vec![delegate(serde_json::json!({"cwd":place})), text("ok"), text("ok"), text("ok")]).await;
+        let (_, mut live) = r.subscribe(&parent.id, 0).await.unwrap();
+        prompt(&parent).await;
+        finish(&mut live).await;
+        let view = parent.view().await.unwrap();
+        let children: Vec<_> =
+            r.list_sessions(&view.info.project_id, false).await.unwrap().into_iter().filter(|c| c.parent_id.is_some()).map(|c| c.cwd).collect();
+        match wanted {
+            Some(_) => assert_eq!(children, [repo2.join("sub").to_string_lossy()]),
+            None => {
+                assert!(children.is_empty());
+                assert!(serde_json::to_string(&view.items).unwrap().contains("neither in this project nor a worktree"));
+            }
+        }
+        r.shutdown().await.unwrap();
+    }
 }

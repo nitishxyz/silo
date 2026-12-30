@@ -263,7 +263,7 @@ mod tests {
             // The API's own id is kept, cleaned; no signature means no opaque.
             assert!(matches!(&parts[3], Part::ToolCall { call_id, name, opaque: None, .. } if call_id == "call_2" && name == "ls"));
             let usage: Vec<_> = events.iter().filter_map(|e| if let E::Usage(u) = e { Some(u.clone()) } else { None }).collect();
-            assert_eq!(usage.last().unwrap(), &Usage { input: 60, output: 25, cache_read: 40, cache_write: 0, reasoning: 5 });
+            assert_eq!(usage.last().unwrap(), &Usage { input: 60, output: 25, cache_read: 40, cache_write: 0, reasoning: 5, cache_write_1h: 0 });
             assert_eq!(events.last(), Some(&E::Finish { reason: FinishReason::ToolUse, response_id: Some("r1".into()) }));
         }
     }

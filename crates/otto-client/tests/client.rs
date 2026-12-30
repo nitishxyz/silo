@@ -662,7 +662,7 @@ fn mirror_keeps_each_turns_usage_under_its_reply() {
     let step = |input: u64, cache_read: u64, cost: f64| Event::Usage {
         turn: 2,
         step: 1,
-        usage: Usage { input, output: 3, cache_read, cache_write: 0, reasoning: 1 },
+        usage: Usage { input, output: 3, cache_read, cache_write: 0, reasoning: 1, cache_write_1h: 0 },
         cost_usd: Some(cost),
         context: ContextUse::default(),
         api_cost_usd: None,
@@ -677,7 +677,7 @@ fn mirror_keeps_each_turns_usage_under_its_reply() {
     let mut reply = Item::user_text("r2", "done");
     reply.role = Role::Assistant;
     m.apply(4, &Event::ItemDone { item: reply });
-    let total = Usage { input: 12, output: 6, cache_read: 8, cache_write: 0, reasoning: 2 };
+    let total = Usage { input: 12, output: 6, cache_read: 8, cache_write: 0, reasoning: 2, cache_write_1h: 0 };
     m.apply(5, &Event::TurnFinished { turn: 2, status: TurnStatus::Done, usage: total.clone(), changes: None });
     let t = m.turn_usage_of("r2").unwrap();
     assert_eq!((t.turn, &t.usage, t.cost_usd), (2, &total, 0.75));

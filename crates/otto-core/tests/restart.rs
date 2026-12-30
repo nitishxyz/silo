@@ -86,9 +86,9 @@ impl Terminals for Host {
     async fn start(
         &self,
         _: &str,
+        _: &[String],
         _: &Path,
         _: &[(&str, &str)],
-        _: bool,
         _: &otto_tools::ToolCx,
     ) -> std::result::Result<Option<Arc<dyn Terminal>>, otto_tools::ToolError> {
         Ok(None)

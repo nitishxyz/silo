@@ -51,7 +51,7 @@ async fn deepseek_parallel_streamed_calls_reasoning_replay_and_cache_usage() {
             .filter_map(|p| if let Part::ToolCall { call_id, input, .. } = p { Some((call_id.as_str(), input.clone())) } else { None })
             .collect();
         assert_eq!(calls, [("call_r", json!({"path":"README.md"})), ("call_l", json!({"path":"."}))]);
-        assert_eq!(usage(&events), Usage { input: 104, output: 30, cache_read: 896, cache_write: 0, reasoning: 12 });
+        assert_eq!(usage(&events), Usage { input: 104, output: 30, cache_read: 896, cache_write: 0, reasoning: 12, cache_write_1h: 0 });
         assert!(matches!(events.last(), Some(StreamEvent::Finish { reason: FinishReason::ToolUse, .. })));
         let req = Request {
             model: "deepseek-v4-pro".into(),
@@ -112,7 +112,7 @@ async fn openrouter_reasoning_details_comments_and_repeated_finish() {
 #[tokio::test]
 async fn moonshot_choice_usage_and_ollama_without_done() {
     let moonshot = events(MOONSHOT, 2, "moonshotai").await;
-    assert_eq!(usage(&moonshot), Usage { input: 50, output: 5, cache_read: 150, cache_write: 0, reasoning: 0 });
+    assert_eq!(usage(&moonshot), Usage { input: 50, output: 5, cache_read: 150, cache_write: 0, reasoning: 0, cache_write_1h: 0 });
     assert!(matches!(moonshot.last(), Some(StreamEvent::Finish { reason: FinishReason::Stop, .. })));
     let ollama = events(OLLAMA, 9, "ollama").await;
     let parts = parts(&ollama);

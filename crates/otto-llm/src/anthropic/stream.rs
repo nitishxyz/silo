@@ -92,6 +92,9 @@ impl State {
                 *target = n;
             }
         }
+        if let Some(n) = v["cache_creation"]["ephemeral_1h_input_tokens"].as_u64() {
+            self.usage.cache_write_1h = n;
+        }
         // With compaction, top-level counts exclude the compaction pass; the
         // billed total is the sum over `iterations`.
         if let Some(iterations) = v["iterations"].as_array().filter(|i| !i.is_empty()) {
@@ -100,6 +103,8 @@ impl State {
             self.usage.output = sum("output_tokens");
             self.usage.cache_read = self.usage.cache_read.max(sum("cache_read_input_tokens"));
             self.usage.cache_write = self.usage.cache_write.max(sum("cache_creation_input_tokens"));
+            let hour = iterations.iter().filter_map(|i| i["cache_creation"]["ephemeral_1h_input_tokens"].as_u64()).sum();
+            self.usage.cache_write_1h = self.usage.cache_write_1h.max(hour);
         }
     }
     fn event(&mut self, v: Value) -> Result<Vec<StreamEvent>, LlmError> {

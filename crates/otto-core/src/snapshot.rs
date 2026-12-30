@@ -199,7 +199,7 @@ fn edited(cwd: &Path, session: &str, mark: u64) -> Option<TurnChanges> {
 
 /// Run git in `dir` with optional locks off, the index `index` when given, no prompts, within [`TIMEOUT`];
 /// its stdout, or why it failed.
-async fn git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>, String> {
+pub(crate) async fn git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>, String> {
     let mut command = tokio::process::Command::new("git");
     command
         .args(args)

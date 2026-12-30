@@ -68,7 +68,7 @@ async fn fixtures_are_chunk_independent() {
     }
     let text = events(TEXT, 0).await;
     assert_eq!(parts(&text), vec![Part::text("Hello!")]);
-    assert!(text.contains(&StreamEvent::Usage(Usage { input: 10, output: 3, cache_read: 20, cache_write: 30, reasoning: 0 })));
+    assert!(text.contains(&StreamEvent::Usage(Usage { input: 10, output: 3, cache_read: 20, cache_write: 30, reasoning: 0, cache_write_1h: 0 })));
     let tools = parts(&events(PARALLEL, 0).await);
     assert!(matches!(&tools[0], Part::ToolCall { input, call_id, .. } if *input == json!({"city":"Paris"}) && call_id == "call_a"));
     assert!(matches!(&tools[1], Part::ToolCall { input, .. } if *input == json!({})));
@@ -457,4 +457,18 @@ async fn live_and_optional_recording() {
     }
     let events = testing::collect_events(stream::decode(testing::chunked(&bytes, 0), req.model)).await;
     assert!(matches!(events.last(), Some(StreamEvent::Finish { .. })));
+}
+
+#[test]
+fn hour_long_cache_writes_cost_twice_the_input() {
+    let price = otto_llm::Pricing { input: 4.0, output: 20.0, cache_read: 0.4, cache_write: 5.0, tiers: vec![] };
+    let usage = |hour| Usage { cache_write: 1_000_000, cache_write_1h: hour, ..Usage::default() };
+    assert!((price.cost(&usage(0)) - 5.0).abs() < 1e-9);
+    assert!((price.cost(&usage(1_000_000)) - 8.0).abs() < 1e-9);
+    // Only Anthropic itself is asked for an hour.
+    let mut req = request();
+    req.system = vec!["s".into()];
+    req.cache.long_ttl = true;
+    assert_eq!(convert::body_for(&req, "anthropic").unwrap()["system"][0]["cache_control"]["ttl"], "1h");
+    assert!(convert::body_for(&req, "minimax").unwrap()["system"][0]["cache_control"]["ttl"].is_null());
 }

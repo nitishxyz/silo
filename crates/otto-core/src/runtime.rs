@@ -86,6 +86,8 @@ pub struct CreateSession {
     /// A delegated child's tools: a subset of its agent's grant (O5 per-subagent
     /// grants); a name outside it is an error listing the available ones.
     pub tools: Option<Vec<String>>,
+    /// The checkout a delegated child works in when it isn't the project's: its instructions, rules and tools' root.
+    pub root: Option<PathBuf>,
 }
 /// `session.update`: given fields only, from the session's next model request.
 #[derive(Clone, Debug, Default)]
@@ -542,7 +544,7 @@ impl Runtime {
                     model,
                     title: options.title,
                     cwd: options.cwd.to_string_lossy().into_owned(),
-                    meta: serde_json::json!({"max_steps":options.max_steps,"tools":grant,"loadable":loadable,"denied_tools":denied,"task":task,"grant":options.tools,"effort":effort,"native_compaction":config.native_compaction,"approval_mode":approval_mode.or_else(||config.approval_mode.map(|m|serde_json::to_value(m).expect("mode enum"))),"context":{"used":0,"window":window}}),
+                    meta: serde_json::json!({"max_steps":options.max_steps,"tools":grant,"loadable":loadable,"denied_tools":denied,"task":task,"root":options.root,"grant":options.tools,"effort":effort,"native_compaction":config.native_compaction,"approval_mode":approval_mode.or_else(||config.approval_mode.map(|m|serde_json::to_value(m).expect("mode enum"))),"context":{"used":0,"window":window}}),
                 })?)
             })
             .await?;
@@ -765,11 +767,12 @@ impl Runtime {
                 .db(move |s| {
                     let row = s.session(&id)?.ok_or_else(|| Error::Invalid(format!("unknown session {id}")))?;
                     let root = s.project(&row.project_id)?.map_or_else(|| row.cwd.clone(), |p| p.root);
+                    let root = crate::session::Checkout::root(&row, Path::new(&root));
                     Ok((row.cwd, root))
                 })
                 .await?;
             let mut cx = otto_tools::ToolCx::new(call_id, cwd);
-            cx.project_root = root.into();
+            cx.project_root = root;
             cx.spill_dir = Some(self.0.config.state_dir.join("outputs").join(&session));
             cx.attachments = Some(self.attachments_root());
             cx.sessions = crate::mailbox::lineage(self, &session).await?;

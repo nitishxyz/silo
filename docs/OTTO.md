@@ -40,7 +40,7 @@ subscription refresh; the models.dev catalog refresh.
 - Automatic titles are tried once per session actor; a restarted daemon may try a still-untitled session once more.
   The Claude plan comes from `/api/oauth/profile` at login and refresh (best effort, not verified live); older
   stored credentials report none until their next refresh.
-- O5 shell: every model gets the full `shell` (`command`, `cwd`, `timeout_ms`, `background`). The user can detach a
+- O5 shell: every model gets the full `shell` (`command`, `cwd`, `timeout_ms`, `background`, `interactive`). The user can detach a
   running foreground call (`shell.detach`), which then reports like a background one; `job.list` / `job.kill` list and
   stop a session's jobs. A job in a Silo command block keeps its block and Silo home in its call's metadata
   (`block_id`, `host`): after a restart the daemon re-attaches to it while that block is still there (lists it,
@@ -513,7 +513,7 @@ pub struct ToolSpec {
   schemas would drop our parameters and descriptions. The only per-family differences are our own: GPT gets
   `apply_patch` as a freeform tool (`Presentation.freeform`, the Codex patch grammar) instead of `edit`/`multiedit`;
   the registry picks the set from `tool_family`. Everyone gets the full `shell` (`command`, `cwd`, `timeout_ms`,
-  `background`). Paths are relative to the working directory, and the prompt and `shell` say not to `cd` into it.
+  `background`, `interactive`). Paths are relative to the working directory, and the prompt and `shell` say not to `cd` into it.
   History from before this (calls named `bash` / `str_replace_based_edit_tool`, or OpenAI `shell_call` /
   `apply_patch_call` items) is read as calls to ours (`otto-core/src/legacy.rs`) for requests and session views
   (Claude's `undo_edit` as our `undo_edit`). A `shell_call` / `local_shell_call` a Responses model still emits
@@ -777,7 +777,7 @@ cards that finish when their report arrives (docs/AGENT_BLOCK.md §4f).
 
 **Detach (built 2026-10-24):** while a foreground `shell` call runs, `shell.detach {session_id, call_id}` makes it
 return now with `Started <job_id>[ in block <id>]: the user detached this command …` (metadata `job_id`, `block_id`,
-`background`, `detached`) and the command runs on as a job: in its block, watched as a background command (an
+`background`, `detached: true`) and the command runs on as a job: in its block, watched as a background command (an
 explicit `timeout_ms` keeps what is left of it, the 120 s default no longer applies); through pipes, the command runs
 in its own task from the start, so the call only stops waiting (its progress stops; a dropped call, a cancelled turn
 or the timeout still kill it before then). A full job table (64) refuses and the call stays in the foreground.
@@ -786,6 +786,20 @@ or the timeout still kill it before then). A full job table (64) refuses and the
 long work — test suites, builds, deploys, `gh run watch`, `gh pr checks --watch`, polling loops — to `background:
 true` (do other work or end the turn; the report starts a turn when idle; don't poll with `job` or `sleep`), and
 only what never exits (dev servers, file watchers) or is driven interactively to `terminal_open`.
+
+**Commands don't hold up the agent (built 2026-12-30).** In 1,302 real sessions half of all turn time was spent
+inside `shell` calls: waiting for long commands and for ones that never ended. So:
+- **Stdin is closed** in command blocks too, as it always was through pipes (`shell::argv`: `/bin/sh -c 'exec "$0" "$@"
+  </dev/null'`): `grep x $empty` ends instead of waiting for the timeout. `interactive: true` keeps the terminal's
+  stdin, for a command that asks on it. `sudo` and `ssh` open the terminal themselves and still can ask.
+- **30 s, then the background.** A foreground command still running after `BACKGROUND_AFTER` moves to the background
+  by itself, like a detached one (metadata `detached: false`): `Started <job_id>…: still running, so it moved to the
+  background`. It is stopped 30 minutes later unless the call gave its own `timeout_ms`. Without a mailbox to report
+  through, it stays in the foreground with the 120 s default.
+- **Its exit ends the call.** Through pipes, a program it left behind that holds the output open is given 0.3 s
+  without output (3 s at most), then stopped, and the result says so.
+- **zsh** runs with `nonomatch`: a glob without matches is passed on, as in sh, instead of dropping the command.
+- A finished job makes room in a full table of 64.
 
 ### 6.3 Web: rendered fetch and search (decided 2026-10-23, built)
 
@@ -910,7 +924,9 @@ Idle ─prompt─▶ Building ─▶ Streaming ─tool calls─▶ Gating(approv
   (bounded).
 - **Turn snapshots** (`otto-core/src/snapshot.rs`, docs/CHANGES_BLOCK.md §4): when the session's cwd is in a git
   work tree and `turn_snapshots` in config.json is on (the default; `false` turns it off, read at each turn), the
-  work tree is written to a tree object after `turn.started` and before `turn.finished`: the index (the
+  work tree is written to a tree object after `turn.started` and before `turn.finished`. The first runs next to the
+  first model request, and only tools that can change something (write or process effects) wait for it; a turn that
+  ran none skips the second and ends with its base tree. For each: the index (the
   worktree's own) is copied to a temp file, then `GIT_INDEX_FILE=<copy> git add -A` and `git write-tree`, with
   `GIT_OPTIONAL_LOCKS=0` and 10 s per command, so the user's index is never touched. The ids go in `turns.base_tree`
   and `end_tree` (migration 3); untracked files over 50 MB skip the snapshot; a failure is logged and never fails
@@ -923,7 +939,10 @@ Idle ─prompt─▶ Building ─▶ Streaming ─tool calls─▶ Gating(approv
 - **Stable prefix**: system prompt and tool list fixed per session. Changes (mode switch, new tools, reminders)
   are appended as `System`/`ToolsChanged` items, sent natively as Anthropic mid-conversation system messages and
   inline tools, and as developer/system items elsewhere.
-- Caching: automatic Anthropic breakpoints (system, tools, last stable item), OpenAI `prompt_cache_key` per
+- Caching: automatic Anthropic breakpoints (system, tools, last stable item), kept for an hour in a user's session
+  (`CacheOptions.long_ttl`), whose pauses otherwise outlast the 5 minutes and write the whole prompt again, and for 5
+  minutes in a subagent's, which has few. An hour's write costs twice the input instead of 1.25 times
+  (`Usage.cache_write_1h`, migration 8). OpenAI `prompt_cache_key` per
   session, Gemini implicit caching. Cache hit rates are reported in usage events.
 - **Compaction**: otto's checkpoint summarizer by default (bounded, sectioned, instructions reserved, the last items
   verbatim, `through` boundary). Native compaction is opt-in (`native_compaction` config): used when the model has
@@ -932,8 +951,9 @@ Idle ─prompt─▶ Building ─▶ Streaming ─tool calls─▶ Gating(approv
   checkpoint is replayed. Otherwise otto compacts at 85% of the window and on context overflow; `PreCompact` sees
   `manual`/`auto`.
 - **Context editing** (every request): orphaned results dropped, missing results filled with an error, and above a
-  budget (a quarter of the window, 32–400 KB) older tool results cleared newest-first, the last 3 always kept, so
-  call/result pairs stay valid. Hook context produced while tools run is committed after their results.
+  budget (a quarter of the window, 32–400 KB) the oldest tool results are cleared, the last 3 always kept, so
+  call/result pairs stay valid. Each clearing makes the provider cache most of the prompt again, so it happens in
+  steps of 60% of the budget. Hook context produced while tools run is committed after their results.
 - Provider state (`previous_response_id`, WS lane, `previous_interaction_id`) is a cache keyed by
   `(session, provider, model, last item seq)`. On a miss we replay full history; after a fork we open a new lane.
 
@@ -945,6 +965,15 @@ Idle ─prompt─▶ Building ─▶ Streaming ─tool calls─▶ Gating(approv
   boundary, or a new turn starts when it is idle. The item and its acknowledgement commit in one transaction, so
   each entry is delivered exactly once. `Runtime::deliver_pending` (daemon start) wakes parents whose children
   finished while they were closed. This is the record remote delegation (§12.2) will reuse.
+- **A child's report waits for its background commands.** A turn that ends while they run isn't its last word: their
+  results wake the child, and the turn they start reports. Commands that still run after 30 minutes (a server) let
+  the report through. `status` lists `running_jobs`; `stop` stops them. `otto run` waits for its session's too.
+- **Another checkout.** `delegate {worktree: true}` makes a worktree of the repository next to it
+  (`<repo>-wt/<label>-<id>`, branch `otto/<label>-<id>`, from HEAD) and starts the child there; `cwd` starts it in an
+  existing folder of the project or worktree of its repository (anywhere else is refused, since file tools don't ask
+  inside their root). That checkout is the child's root (`meta.root`): paths, instructions, rules, hooks and turn
+  snapshots are its. The child stays in the parent's project and uses its MCP servers. The parent merges the branch
+  and removes the worktree.
 - **A waiting child tells its parent.** When a child's `ask_user` or tool approval starts waiting, an outbox entry
   from the child (version `-seq` of its `question.asked` / `approval.requested`, apart from the turn versions, so
   once per item) wakes the parent with a notice: `Sub-agent "<title>" (child <id>) asks: <question> (options: …).
@@ -952,7 +981,7 @@ Idle ─prompt─▶ Building ─▶ Streaming ─tool calls─▶ Gating(approv
   Its delivery emits `subagent.changed` with `waiting_approval`. `subagent answer {session_id, answer}` answers the
   child's oldest pending question of its turn (`question.answer`; an error when there is none, and for approvals,
   which stay the user's). `status` also lists `pending_questions`. A notice the user answered first still arrives.
-- `delegate {task, agent, session_id?}` (reuse), `list`, `status`, `message{queue|steer|interrupt}`, `stop`,
+- `delegate {task, agent, session_id?, cwd?, worktree?}` (reuse), `list`, `status`, `message{queue|steer|interrupt}`, `stop`,
   `retry`, `answer`; `agent` is required (the tool lists the agents; a missing or unknown one is an error naming them);
   depth 1, 4 running children; parent cancel stops its children; the agent's model, else the parent's;
   tool set = the agent's set ∩ the parent's grant, minus both deny lists.

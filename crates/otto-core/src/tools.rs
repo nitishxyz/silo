@@ -32,7 +32,7 @@ pub(crate) fn pattern(pattern: &str, name: &str) -> bool {
 pub(crate) async fn available(cx: &Context) -> Vec<Arc<dyn Tool>> {
     let mut all = cx.runtime.builtins(&cx.live().family());
     all.extend(cx.runtime.extra_tools());
-    all.extend(cx.runtime.source_tools(&cx.root()).await);
+    all.extend(cx.runtime.source_tools(&cx.live().project).await);
     all
 }
 
@@ -181,11 +181,12 @@ pub(crate) fn session_specs() -> Vec<ToolSpec> {
         ("skill", "Load a skill's instructions by name", json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]})),
         (
             "subagent",
-            "Delegate distinct tasks to background workers who cannot delegate further. delegate {task, agent, title, tools?, session_id? to reuse a child} returns at once (title: a 2-5 word label of what the child does, shown in the UI; on a reused child it renames it; tools: only these of the agent's tools for a new child); the child's result arrives later as a system message. Also list, status, message {session_id, message, delivery: queue|steer|interrupt}, stop, retry, answer {session_id, answer} (answers the child's oldest pending question; only the user can approve a child's tool approvals).",
+            "Delegate distinct tasks to background workers who cannot delegate further. delegate {task, agent, title, tools?, session_id? to reuse a child} returns at once (title: a 2-5 word label of what the child does, shown in the UI; on a reused child it renames it; tools: only these of the agent's tools for a new child); the child's result arrives later as a system message, once its own background commands are done too. A child works in your folder; for work in another checkout never tell it to cd: worktree:true gives a new child its own git worktree on a new branch from HEAD (uncommitted changes and ignored files such as .env and node_modules are not in it), so children can edit side by side, and cwd starts it in an existing folder or worktree of this repository. Its tools, instructions and changes are then those of that checkout. Also list, status, message {session_id, message, delivery: queue|steer|interrupt}, stop, retry, answer {session_id, answer} (answers the child's oldest pending question; only the user can approve a child's tool approvals).",
             json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["delegate","list","status","message","stop","retry","answer"]},
                 "task":{"type":"string"},"title":{"type":"string","description":"2-5 word label of what this child works on"},"message":{"type":"string"},"answer":{"type":"string","description":"Reply to the child's pending question"},"session_id":{"type":"string"},"agent":{"type":"string"},
                 "tools":{"type":"array","items":{"type":"string"},"description":"Narrow a new child to these of its agent's tools"},
+                "worktree":{"type":"boolean","description":"Give a new child its own git worktree and branch"},"cwd":{"type":"string","description":"Folder a new child works in: in this project, or a worktree of its repository"},
                 "delivery":{"type":"string","enum":["queue","steer","interrupt"]}},"required":["action"]}),
         ),
     ]

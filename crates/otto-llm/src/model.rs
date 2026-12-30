@@ -152,7 +152,13 @@ impl Pricing {
     #[allow(clippy::cast_precision_loss)]
     pub fn cost(&self, usage: &crate::Usage) -> f64 {
         let [input, output, cache_read, cache_write] = self.rates(usage.total_input());
-        (usage.input as f64 * input + usage.output as f64 * output + usage.cache_read as f64 * cache_read + usage.cache_write as f64 * cache_write)
+        // Writes kept for an hour cost twice the input; the catalog lists the 5-minute price.
+        let hour = usage.cache_write_1h.min(usage.cache_write);
+        (usage.input as f64 * input
+            + usage.output as f64 * output
+            + usage.cache_read as f64 * cache_read
+            + (usage.cache_write - hour) as f64 * cache_write
+            + hour as f64 * input * 2.0)
             / 1_000_000.0
     }
 }

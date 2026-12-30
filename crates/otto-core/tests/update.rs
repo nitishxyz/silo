@@ -310,7 +310,7 @@ async fn context_use_is_the_last_step_survives_reload_and_follows_the_model() {
             requests: Mutex::new(vec![]),
         })
     };
-    let usage = |input| StreamEvent::Usage(Usage { input, output: 5, cache_read: 20, cache_write: 3, reasoning: 0 });
+    let usage = |input| StreamEvent::Usage(Usage { input, output: 5, cache_read: 20, cache_write: 3, reasoning: 0, cache_write_1h: 0 });
     let step = |mut events: Vec<StreamEvent>, input| {
         events.insert(events.len() - 1, usage(input));
         events

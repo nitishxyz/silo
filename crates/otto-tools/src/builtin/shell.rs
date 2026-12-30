@@ -22,10 +22,16 @@ const ENV: [(&str, &str); 3] = [("PAGER", "cat"), ("GIT_PAGER", "cat"), ("OTTO_S
 /// parked command blocks (docs/OTTO.md §6.2).
 #[async_trait::async_trait]
 pub trait Terminals: Send + Sync {
-    /// Start `command` in `cwd` with `env` for the session calling (`cx`);
-    /// `None` when no terminal host serves this call (pipes run it). `login`: through `$SHELL -lc`; else `env`
-    /// already holds the user's shell environment ([`super::shell_env`]) and it is `$SHELL -c`.
-    async fn start(&self, command: &str, cwd: &Path, env: &[(&str, &str)], login: bool, cx: &ToolCx) -> Result<Option<Arc<dyn Terminal>>, ToolError>;
+    /// Start `command` as `argv` ([`argv`]) in `cwd` with `env` for the session calling (`cx`);
+    /// `None` when no terminal host serves this call (pipes run it).
+    async fn start(
+        &self,
+        command: &str,
+        argv: &[String],
+        cwd: &Path,
+        env: &[(&str, &str)],
+        cx: &ToolCx,
+    ) -> Result<Option<Arc<dyn Terminal>>, ToolError>;
     /// Block `block` of host `host` (a [`Terminal::host`]), started before a restart: its command, watched again,
     /// when that block is still there. `None` when it is gone or `host` is not this one.
     async fn attach(&self, _block: &str, _host: &str, _cx: &ToolCx) -> Option<Arc<dyn Terminal>> {
@@ -61,6 +67,33 @@ pub enum Finished {
     Closed,
 }
 
+/// How `command` runs in a terminal: through `shell`, `login` when the user's shell environment isn't in its `env`
+/// already ([`super::shell_env`]). Unless `interactive`, its stdin is closed: a command that reads it by mistake
+/// (`grep x $empty`) ends instead of waiting for someone to type. Programs that ask through the terminal itself
+/// (`sudo`, `ssh`) still can.
+#[must_use]
+pub fn argv(shell: &str, login: bool, command: &str, interactive: bool) -> Vec<String> {
+    let mut argv: Vec<String> = Vec::new();
+    if !interactive {
+        // By /bin/sh, so it works whatever the user's shell is.
+        argv.extend(["/bin/sh", "-c", "exec \"$0\" \"$@\" </dev/null"].map(String::from));
+    }
+    argv.push(shell.to_owned());
+    argv.extend(options(shell, login).iter().map(|o| (*o).to_owned()));
+    argv.push(command.to_owned());
+    argv
+}
+/// What `shell` takes before a command. zsh drops a whole command over a glob that matches nothing; as in sh and
+/// bash, the pattern is passed on instead.
+fn options(shell: &str, login: bool) -> &'static [&'static str] {
+    match (shell.rsplit('/').next() == Some("zsh"), login) {
+        (true, true) => &["-o", "nonomatch", "-lc"],
+        (true, false) => &["-o", "nonomatch", "-c"],
+        (false, true) => &["-lc"],
+        (false, false) => &["-c"],
+    }
+}
+
 /// What shells share: background jobs, and the terminal host commands run
 /// in when there is one.
 #[derive(Clone, Default)]
@@ -71,6 +104,7 @@ pub struct Host {
 pub struct Shell {
     spec: ToolSpec,
     host: Host,
+    background_after: Duration,
 }
 pub struct Job {
     spec: ToolSpec,
@@ -88,12 +122,27 @@ impl Shell {
     pub fn with(host: Host) -> Self {
         let spec = spec(
             "shell",
-            "Run a command through $SHELL with the environment of the user's own terminal (their PATH; fallback /bin/sh -c) and return its exit code and output. It starts in the working directory (or cwd): use paths relative to it and don't cd into it. With Silo it runs in its own hidden terminal the user can open: a prompt for input (password, y/N) returns waiting_for_input with the screen and a job_id; answer with terminal_send to its block_id or let the user type, and the result arrives when it exits. Without Silo stdin is closed. timeout_ms defaults to 120000; a timeout or cancellation kills it. Use background:true for anything that may take more than a minute but ends by itself: test suites, builds, installs, deploys, and waiting for something (`gh run watch`, `gh pr checks --watch`, a loop polling until a server answers). It returns a job_id at once; the result arrives as a message when it exits, and starts a turn if you are idle. Meanwhile do other work, or end your turn when nothing else is left; don't poll it with job, sleep, or run it again. The user can also detach a running command: it then returns `Started <job_id>` and reports the same way. Use terminal_open only for what never exits on its own (dev servers, file watchers) or what you drive interactively, not background or nohup. Long output keeps its head and tail; the full text goes to a file.",
-            json!({"command":{"type":"string"},"cwd":{"type":"string","description":"Relative to the working directory; default: the working directory"},"timeout_ms":{"type":"integer","minimum":1},"background":{"type":"boolean"}}),
+            "Run a command through $SHELL with the environment of the user's own terminal (their PATH; fallback /bin/sh -c) and return its exit code and output. For running programs: git, builds, tests, scripts. Not for working on files: read with read, look for text or files with search and glob, change files with the edit tools (they take absolute paths too, so also in another checkout or worktree) rather than sed -i, heredocs or python scripts; a script is right only for a mechanical change across many files. It starts in the working directory (or cwd): use paths relative to it and don't cd into it; to run elsewhere, pass cwd. Stdin is closed; interactive:true gives it a terminal's when it must ask on stdin (a y/N question): it then returns waiting_for_input with the screen and a job_id; answer with terminal_send to its block_id or let the user type. sudo and ssh passwords work without it. A command still running after 30 s moves to the background by itself: the call returns `Started <job_id>` and the result arrives as a message when it exits, starting a turn if you are idle. Use background:true to skip that wait when you know it takes long: test suites, builds, installs, deploys, and waiting for something (`gh run watch`, a loop polling until a server answers). Meanwhile do other work, or end your turn when nothing else is left; never wait for it with sleep, a polling loop or job, and don't run it again. The user can also detach a command. timeout_ms kills it after that long, in the background too (default: 30 minutes once moved to the background, none with background:true). What a command leaves running when it exits is stopped: no nohup or &. Use terminal_open for what never exits on its own (dev servers, file watchers) or what you drive interactively. Long output keeps its head and tail; the full text goes to a file.",
+            json!({"command":{"type":"string"},"cwd":{"type":"string","description":"Relative to the working directory; default: the working directory"},"timeout_ms":{"type":"integer","minimum":1},"background":{"type":"boolean"},"interactive":{"type":"boolean","description":"Keep stdin open, for a command that asks on it"}}),
             &["command"],
             Effects::PROCESS,
         );
-        Self { host, spec }
+        Self { host, spec, background_after: BACKGROUND_AFTER }
+    }
+    /// How long a foreground command keeps its call waiting before it moves to the background.
+    #[must_use]
+    pub fn background_after(mut self, after: Duration) -> Self {
+        self.background_after = after;
+        self
+    }
+    /// Until the user detaches the call (`true`), or it has run long enough to move to the background by itself
+    /// (`false`): only with a mailbox its result can arrive through.
+    async fn moved(&self, detach: &CancellationToken, cx: &ToolCx) -> bool {
+        tokio::select! {
+            biased;
+            () = detach.cancelled() => true,
+            () = tokio::time::sleep(self.background_after), if cx.mailbox.is_some() => false,
+        }
     }
 }
 impl Job {
@@ -142,12 +191,14 @@ impl Tool for Shell {
     async fn call(&self, input: Value, cx: ToolCx) -> Result<ToolOutput, ToolError> {
         crate::policy::validate_prepared(&input, &cx)?;
         let command = string(&input, "command")?.to_owned();
+        let interactive = input.get("interactive").and_then(Value::as_bool).unwrap_or(false);
         let terminal = match &self.host.terminals {
-            Some(terminals) if !quick(&command) => {
+            Some(terminals) if interactive || !quick(&command) => {
                 let cwd = crate::policy::resolve_path(&cx.cwd, &cx.project_root, input.get("cwd").and_then(Value::as_str).unwrap_or("."))?.path;
                 let user = super::shell_env::user_env().await;
                 let env: Vec<(&str, &str)> = user.iter().flat_map(|u| u.iter().map(|(k, v)| (k.as_str(), v.as_str()))).chain(ENV).collect();
-                terminals.start(&command, &cwd, &env, user.is_none(), &cx).await?
+                let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+                terminals.start(&command, &argv(&shell, user.is_none(), &command, interactive), &cwd, &env, &cx).await?
             }
             _ => None,
         };
@@ -190,16 +241,16 @@ impl Tool for Shell {
         let finished = tokio::select! {
             () = cx.cancel.cancelled() => return stopped(terminal.as_ref(), &cx, ToolErrorKind::Cancelled).await,
             () = tokio::time::sleep(timeout) => return stopped(terminal.as_ref(), &cx, ToolErrorKind::Timeout).await,
-            () = detach.token.cancelled() => {
+            by_user = self.moved(&detach.token, &cx) => {
                 drop(detach);
                 // An explicit timeout still applies to what is left of it; the default one does not.
-                let left = explicit.map(|t| t.saturating_sub(started.elapsed()));
+                let left = explicit.map(|t| t.saturating_sub(started.elapsed())).or_else(|| (!by_user).then_some(BACKGROUND_TIMEOUT));
                 let block = terminal.id().to_owned();
                 let host = terminal.host().to_owned();
                 let id = self
                     .spawn_job(command, cx.clone(), Some(terminal.clone()), move |cx, _| async move { watch(terminal.as_ref(), &cx, left, true).await })
                     .await?;
-                return Ok(hosted(detached(&id, Some(&block)), &host));
+                return Ok(hosted(detached(&id, Some(&block), by_user), &host));
             }
             finished = terminal.wait(true, &mut screen) => finished?,
         };
@@ -353,7 +404,7 @@ impl Shell {
                 guard.disarm();
                 rx.await.map_err(|_| gone())?
             }
-            () = detach.token.cancelled() => {
+            by_user = self.moved(&detach.token, &cx) => {
                 let id = self.host.jobs.next_id();
                 if let Err(error) = self.host.jobs.insert(&id, state.clone()).await {
                     // No room: it stays in the foreground.
@@ -384,19 +435,32 @@ impl Shell {
                     return result;
                 }
                 quiet.store(true, Ordering::Relaxed);
-                Ok(detached(&id, None))
+                if !by_user && explicit.is_none() {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(BACKGROUND_TIMEOUT).await;
+                        expired.cancel();
+                    });
+                }
+                Ok(detached(&id, None, by_user))
             }
         }
     }
 }
+/// A foreground command that can't move to the background (no mailbox) is stopped after this.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-/// What a detached call returns.
-fn detached(id: &str, block: Option<&str>) -> ToolOutput {
+/// A foreground command moves to the background after this.
+const BACKGROUND_AFTER: Duration = Duration::from_secs(30);
+/// One that moved by itself, without its own timeout, is stopped after this: nobody chose to leave it running.
+const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// What a call returns when its command moved to the background, `by_user` or by itself.
+fn detached(id: &str, block: Option<&str>, by_user: bool) -> ToolOutput {
     let place = block.map(|b| format!(" in block {b}")).unwrap_or_default();
+    let why =
+        if by_user { "the user detached this command and it runs on in the background" } else { "still running, so it moved to the background" };
     let text = format!(
-        "Started {id}{place}: the user detached this command and it runs on in the background. Its result arrives as a message when it exits; don't wait for it or run it again."
+        "Started {id}{place}: {why}. Its result arrives as a message when it exits; don't wait for it or run it again. Do other work, or end your turn if nothing else is left."
     );
-    let mut metadata = json!({"job_id": id, "background": true, "detached": true});
+    let mut metadata = json!({"job_id": id, "background": true, "detached": by_user});
     if let Some(block) = block {
         metadata["block_id"] = json!(block);
     }
@@ -602,6 +666,10 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(mut reader: R, tx: mpsc::Sender<S
         }
     }
 }
+/// How long a finished command's pipes may stay open without output before they are given up on.
+const DRAIN_QUIET: Duration = Duration::from_millis(300);
+/// And with output (a program it left behind keeps printing).
+const DRAIN_LIMIT: Duration = Duration::from_secs(3);
 /// How `run` ends besides the command exiting.
 #[derive(Default)]
 struct Opts {
@@ -619,7 +687,7 @@ async fn run(input: Value, cx: ToolCx, job: Option<Arc<Mutex<JobState>>>, opts: 
     // The user's interactive setup (their PATH above all), resolved once; without it, their login files.
     let user = super::shell_env::user_env().await;
     let mut cmd = tokio::process::Command::new(shell.as_deref().unwrap_or("/bin/sh"));
-    cmd.arg(if shell.is_some() && user.is_none() { "-lc" } else { "-c" }).arg(string(&input, "command")?);
+    cmd.args(options(shell.as_deref().unwrap_or("/bin/sh"), shell.is_some() && user.is_none())).arg(string(&input, "command")?);
     if let Some(user) = &user {
         cmd.envs(user.iter().map(|(k, v)| (k, v)));
     }
@@ -649,6 +717,10 @@ async fn run(input: Value, cx: ToolCx, job: Option<Arc<Mutex<JobState>>>, opts: 
     let mut status = None;
     let mut streams_done = false;
     let mut stopped = None;
+    // Once it exits, what it printed is read out; a program it left behind that holds the pipes open is not waited for.
+    let mut exited_at: Option<Instant> = None;
+    let mut last_output = Instant::now();
+    let mut left_behind = false;
     let mut last_progress = Instant::now().checked_sub(Duration::from_secs(1)).expect("clock");
     let mut progress_count = 0;
     while status.is_none() || !streams_done {
@@ -656,9 +728,16 @@ async fn run(input: Value, cx: ToolCx, job: Option<Arc<Mutex<JobState>>>, opts: 
             () = cx.cancel.cancelled() => { stopped = Some(ToolErrorKind::Cancelled); break; },
             () = &mut timeout => { stopped = Some(ToolErrorKind::Timeout); break; },
             () = expired.cancelled() => { stopped = Some(ToolErrorKind::Timeout); break; },
-            result = child.wait(), if status.is_none() => { status = Some(result.map_err(io)?); },
+            result = child.wait(), if status.is_none() => { status = Some(result.map_err(io)?); exited_at = Some(Instant::now()); },
+            () = tokio::time::sleep(Duration::from_millis(50)), if exited_at.is_some() => {
+                if last_output.max(exited_at.expect("set")).elapsed() >= DRAIN_QUIET || exited_at.expect("set").elapsed() >= DRAIN_LIMIT {
+                    left_behind = true;
+                    break;
+                }
+            }
             chunk = rx.recv(), if !streams_done => {
                 if let Some(chunk) = chunk {
+                    last_output = Instant::now();
                     capture.push(&chunk).await?;
                     if last_progress.elapsed() >= Duration::from_millis(100) {
                         if progress_count < 64 && !quiet.load(Ordering::Relaxed) {
@@ -698,6 +777,11 @@ async fn run(input: Value, cx: ToolCx, job: Option<Arc<Mutex<JobState>>>, opts: 
         let status = status.ok_or_else(|| ToolError::failed("Missing exit status"))?;
         result.is_error = !status.success();
         result.metadata["exit_code"] = json!(status.code());
+        if left_behind {
+            result.content.push(OutputPart::Text {
+                text: "[it left a program running, which was stopped; run that with background:true or terminal_open]".into(),
+            });
+        }
         result.is_error.then(|| status.code().map_or_else(|| "[killed by signal]".into(), |c| format!("[exit code {c}]")))
     };
     if let Some(note) = note {
@@ -717,11 +801,7 @@ mod tests {
         for i in 0..MAX_JOBS {
             jobs.jobs.lock().await.insert(
                 format!("retained-{i}"),
-                Arc::new(Mutex::new({
-                    let mut state = JobState::new(CancellationToken::new(), "true", JobKind::Shell, &ToolCx::new("c", "."), None);
-                    state.result = Some(Ok(ToolOutput::text("done")));
-                    state
-                })),
+                Arc::new(Mutex::new({ JobState::new(CancellationToken::new(), "true", JobKind::Shell, &ToolCx::new("c", "."), None) })),
             );
         }
         let dir = tempfile::tempdir().unwrap();
@@ -733,6 +813,17 @@ mod tests {
         let job = Job::new(jobs.clone());
         job.call(json!({"job_id":"retained-1","operation":"kill"}), cx).await.unwrap();
         assert_eq!(jobs.jobs.lock().await.len(), MAX_JOBS - 2);
+        // A finished job gives its place to a new one.
+        jobs.jobs.lock().await.get("retained-2").unwrap().lock().await.result = Some(Ok(ToolOutput::text("done")));
+        for i in 0..3 {
+            jobs.insert(
+                &format!("new-{i}"),
+                Arc::new(Mutex::new(JobState::new(CancellationToken::new(), "x", JobKind::Shell, &ToolCx::new("c", "."), None))),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!jobs.jobs.lock().await.contains_key("retained-2"));
     }
     #[test]
     fn decoder_retains_only_incomplete_suffix() {
@@ -755,6 +846,17 @@ mod tests {
             ["cargo test", "git commit -m x", "echo hi > f", "sudo ls", "find . -delete", "sed -i s/a/b/ f", "tail -f log", "ls $(pwd)", "npm i", ""]
         {
             assert!(!quick(command), "{command}");
+        }
+    }
+    #[test]
+    fn commands_run_with_stdin_closed_unless_interactive() {
+        assert_eq!(argv("/bin/zsh", false, "ls", true), ["/bin/zsh", "-o", "nonomatch", "-c", "ls"]);
+        assert_eq!(argv("/bin/bash", true, "ls", true), ["/bin/bash", "-lc", "ls"]);
+        for shell in ["/bin/sh", "/bin/zsh", "/bin/bash"].into_iter().filter(|s| std::path::Path::new(s).exists()) {
+            let argv = argv(shell, false, "cat; echo \"$1|done\" /nothing-here-*", false);
+            // Even with an open stdin of its own.
+            let out = std::process::Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::piped()).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "|done /nothing-here-*\n", "{shell}");
         }
     }
     #[test]

@@ -36,7 +36,7 @@ async fn thoughts_and_parallel_function_calls_replay_byte_exact() {
             .collect();
         assert_eq!(calls, [("un6k8t18", json!({"path":"README.md"})), ("k2p9", json!({"path":"."}))]);
         let usage = events.iter().find_map(|e| if let StreamEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
-        assert_eq!(usage, Usage { input: 44, output: 120, cache_read: 256, cache_write: 0, reasoning: 80 });
+        assert_eq!(usage, Usage { input: 44, output: 120, cache_read: 256, cache_write: 0, reasoning: 80, cache_write_1h: 0 });
         assert!(matches!(events.last(), Some(StreamEvent::Finish { reason: FinishReason::ToolUse, .. })));
         let req = Request {
             model: "gemini-3.8-flash".into(),

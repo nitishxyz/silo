@@ -45,6 +45,7 @@ pub fn usage(u: &Value) -> Usage {
         cache_read: cached,
         cache_write: written,
         reasoning: n(&u["completion_tokens_details"]["reasoning_tokens"]),
+        cache_write_1h: 0,
     }
 }
 

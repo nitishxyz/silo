@@ -218,7 +218,7 @@ async fn sse_reasoning_tool_calls_usage_and_replay() {
         assert_eq!((text.as_str(), opaque.provider.as_str()), ("Need to read the file.", "kimi-code"));
         assert!(matches!(&parts[1], Part::ToolCall { call_id, input, .. } if call_id == "call_k1" && *input == json!({"path":"README.md"})));
         let usage = events.iter().find_map(|e| if let StreamEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
-        assert_eq!(usage, Usage { input: 44, output: 20, cache_read: 256, cache_write: 0, reasoning: 0 });
+        assert_eq!(usage, Usage { input: 44, output: 20, cache_read: 256, cache_write: 0, reasoning: 0, cache_write_1h: 0 });
         assert!(matches!(events.last(), Some(StreamEvent::Finish { reason: FinishReason::ToolUse, .. })));
         // What the stream produced goes back as `reasoning_content` on the next turn.
         let mut next = req(Some(Reasoning::Effort(Effort::High)));

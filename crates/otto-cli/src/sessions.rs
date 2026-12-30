@@ -227,6 +227,7 @@ async fn watch(
     let mut changes = follower.changes();
     let mut answered = HashSet::new();
     let mut status = crate::silo_status::Reporter::default();
+    let mut waiting = false;
     loop {
         let state = changes.borrow_and_update().clone();
         if options.interactive {
@@ -285,6 +286,18 @@ async fn watch(
             && let Some((_, status)) = state.mirror.turn
             && status != TurnStatus::Running
         {
+            // Background commands still run: their results start the turn that finishes the work.
+            if status == TurnStatus::Done && c.jobs(&session.id).await.is_ok_and(|jobs| jobs.iter().any(|j| !j.completed)) {
+                if !waiting {
+                    eprintln!("\nWaiting for background commands…");
+                }
+                waiting = true;
+                tokio::select! {
+                    changed = changes.changed() => { changed?; },
+                    event = events.recv(), if options.json => { print_wire(&event??, &session.id)?; },
+                }
+                continue;
+            }
             if options.json {
                 while let Ok(Ok(message)) = events.try_recv() {
                     print_wire(&message, &session.id)?;

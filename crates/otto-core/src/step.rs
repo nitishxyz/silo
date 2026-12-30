@@ -3,7 +3,7 @@ use crate::{
     approvals::Bridge,
     session::{Context, Live},
 };
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use otto_llm::*;
 use otto_proto::{ApprovalDecision, Event, InputPart, QueuedInput};
 use otto_store::{Projection, ToolStatus, UsageRecord};
@@ -27,9 +27,9 @@ pub(crate) fn rejection(live: &Live, reason: &FinishReason, task: &str) -> Resul
 
 pub(crate) async fn run(cx: Arc<Context>, input: QueuedInput, turn: i64, cancel: CancellationToken) -> Result<()> {
     cx.emit(Event::TurnStarted { turn }, Projection::TurnStatus(otto_store::TurnStatus::Running), turn, 0).await?;
-    let snapshot = turn_snapshot(&cx, turn).await;
-    let mut result = run_inner(cx.clone(), input, turn, &cancel).await;
-    if !cancel.is_cancelled() {
+    let snapshot = Snapshot::start(&cx, turn);
+    let mut result = run_inner(cx.clone(), input, turn, &cancel, &snapshot).await;
+    if !cancel.is_cancelled() && !(result.is_ok() && crate::subagents::holds_for_jobs(&cx).await) {
         let error = result.as_ref().err().map(ToString::to_string);
         if let Err(error) = crate::subagents::completed(&cx, turn, if error.is_some() { "error" } else { "done" }, error).await
             && result.is_ok()
@@ -72,14 +72,40 @@ pub(crate) async fn run(cx: Arc<Context>, input: QueuedInput, turn: i64, cancel:
                 total.output += usage.output;
                 total.cache_read += usage.cache_read;
                 total.cache_write += usage.cache_write;
+                total.cache_write_1h += usage.cache_write_1h;
                 total.reasoning += usage.reasoning;
             }
             Ok(total)
         })
         .await?;
-    let changes = turn_changes(&cx, turn, &snapshot).await;
+    let changes = turn_changes(&cx, turn, snapshot).await;
     cx.emit(Event::TurnFinished { turn, status, usage, changes }, Projection::TurnStatus(stored), turn, 0).await?;
     result
+}
+/// The turn's base snapshot, taken while the first model request already runs: only what can change the work tree
+/// waits for it.
+struct Snapshot {
+    base: futures::future::Shared<futures::future::BoxFuture<'static, Arc<crate::snapshot::Start>>>,
+    /// A tool that can change files ran.
+    touched: std::sync::atomic::AtomicBool,
+}
+impl Snapshot {
+    fn start(cx: &Arc<Context>, turn: i64) -> Arc<Self> {
+        let cx = cx.clone();
+        let task = tokio::spawn(async move { turn_snapshot(&cx, turn).await });
+        let base = async move { Arc::new(task.await.unwrap_or(crate::snapshot::Start::Off)) }.boxed().shared();
+        Arc::new(Self { base, touched: false.into() })
+    }
+    /// Before tool `spec` runs: a reader goes ahead, anything else after the snapshot.
+    async fn before(&self, spec: &otto_tools::ToolSpec) {
+        let changes = spec.effects.write || spec.effects.process;
+        if changes || spec.name == "changes_show" {
+            self.base.clone().await;
+        }
+        if changes {
+            self.touched.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 /// The work tree as the turn starts (`snapshot`), its tree id kept as the turn's `base_tree`.
 async fn turn_snapshot(cx: &Context, turn: i64) -> crate::snapshot::Start {
@@ -93,8 +119,13 @@ async fn turn_snapshot(cx: &Context, turn: i64) -> crate::snapshot::Start {
     start
 }
 /// The work tree as the turn ends, its tree id kept as the turn's `end_tree`, and what the turn changed.
-async fn turn_changes(cx: &Context, turn: i64, start: &crate::snapshot::Start) -> Option<otto_proto::TurnChanges> {
-    let (end, changes) = crate::snapshot::finish(std::path::Path::new(&cx.cwd()), &cx.row.id, start).await;
+async fn turn_changes(cx: &Context, turn: i64, snapshot: Arc<Snapshot>) -> Option<otto_proto::TurnChanges> {
+    let start = snapshot.base.clone().await;
+    let (end, changes) = match &*start {
+        // Nothing that could change files ran: it ends as it began.
+        crate::snapshot::Start::Git { base } if !snapshot.touched.load(std::sync::atomic::Ordering::Relaxed) => (base.clone(), None),
+        start => crate::snapshot::finish(std::path::Path::new(&cx.cwd()), &cx.row.id, start).await,
+    };
     if let Some(end) = end {
         let id = cx.row.id.clone();
         if let Err(error) = cx.runtime.db(move |s| Ok(s.set_turn_trees(&id, turn, None, Some(&end))?)).await {
@@ -607,7 +638,7 @@ async fn settle(
     .await?;
     Ok(())
 }
-async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &CancellationToken) -> Result<()> {
+async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &CancellationToken, snapshot: &Arc<Snapshot>) -> Result<()> {
     if cx
         .state(|s| {
             let first = !s.started;
@@ -636,7 +667,7 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
         // and providers always get the complete current tool list.
         let mut tools = cx.runtime.builtins(&family);
         tools.extend(cx.runtime.extra_tools());
-        tools.extend(cx.runtime.source_tools(&cx.root()).await);
+        tools.extend(cx.runtime.source_tools(&cx.live().project).await);
         let session_tools = crate::tools::tools(cx.clone(), &tools, &loaded);
         tools.extend(session_tools);
         let mut defs = Vec::new();
@@ -706,6 +737,9 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
             reasoning: serde_json::from_value::<Effort>(live.row.meta["effort"].clone()).ok().filter(|_| caps.reasoning).map(Reasoning::Effort),
             provider,
             compaction: compaction.clone(),
+            // The user comes back after minutes, and a finished job wakes the session: its cache is kept for an hour.
+            // A subagent works without such pauses, where the hour's dearer writes don't pay off.
+            cache: otto_llm::CacheOptions { long_ttl: !crate::subagents::subagent(&cx.row), ..Default::default() },
             ..Default::default()
         };
         // Waits to retry the request (inside the provider client) are shown as they start.
@@ -912,6 +946,7 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
                 cancel.clone(),
                 result_id.clone(),
                 order,
+                snapshot.clone(),
             ));
         }
         let outputs = if exclusive {
@@ -1012,6 +1047,7 @@ async fn execute(
     cancel: CancellationToken,
     result_id: String,
     order: Order,
+    snapshot: Arc<Snapshot>,
 ) -> Result<Part> {
     let original = crate::prepared::public(value);
     let bridge = Arc::new(Bridge { cx: cx.clone(), cancel: cancel.clone(), turn, step });
@@ -1118,6 +1154,7 @@ async fn execute(
         let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
         tcx.progress = Some(progress_tx);
         let value = prepared.ok_or_else(|| Error::Invalid("missing prepared tool input".into()))?.input;
+        snapshot.before(tool.spec()).await;
         let value = with_snapshots(&cx, &name, value, turn).await;
         let execution = tool.call(value, tcx.clone());
         tokio::pin!(execution);
