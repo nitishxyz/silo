@@ -30,6 +30,9 @@ pub enum ConnEvent {
     /// An event arrived unreadable: re-fetch what events keep current.
     Resync,
     Disconnected(String),
+    /// What the host's server is going through while it can't be used, until
+    /// the next `Connected` or `Disconnected`; `None`: that failed.
+    Busy(Option<Busy>),
     /// An incompatible local server holds this host; nothing was spawned.
     /// Sent again only when its description changes.
     IncompatibleServer(IncompatibleServer),
@@ -46,6 +49,34 @@ pub enum ConnEvent {
     /// host's firewall ([`silo_client::direct::relay_advice`]). Sent once
     /// per host per run.
     Relayed(silo_client::transport::PathInfo, String),
+}
+
+/// Why a server is away for a moment, on purpose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+    Starting,
+    /// A server of another build hands over to a new one.
+    Updating,
+}
+
+impl Busy {
+    /// What bringing this Mac's server up (`actions`, having found `server`) amounts to, if anything.
+    fn of(server: service::Server, actions: &[Action]) -> Option<Self> {
+        match server {
+            _ if actions.is_empty() => None,
+            service::Server::Other => Some(Self::Updating),
+            _ => Some(Self::Starting),
+        }
+    }
+
+    /// The window's status meanwhile; `host`: a remote one's name.
+    pub fn text(self, host: Option<&str>) -> String {
+        let on = host.map(|h| format!(" on {h}")).unwrap_or_default();
+        match self {
+            Self::Starting => format!("Starting Silo{on}…"),
+            Self::Updating => format!("Updating Silo{on}…"),
+        }
+    }
 }
 
 /// How often to look again while an incompatible server holds the host.
@@ -285,11 +316,16 @@ fn managed_exe(home: &Path, server_exe: &Path) -> std::io::Result<PathBuf> {
 /// `service::up` on a blocking thread (launchctl and the waits stay off
 /// the network runtime); its notes. Under launchd, then drops the runtime
 /// copies of other builds nothing runs from.
-async fn up(svc: &Service) -> anyhow::Result<Vec<String>> {
+async fn up(svc: &Service, busy: impl Fn(Busy) + Send + Sync + 'static) -> anyhow::Result<Vec<String>> {
     let svc = svc.clone();
     tokio::task::spawn_blocking(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let notes = rt.block_on(async { service::up(&svc, &service::System, &client_name()).await.map(|up| up.notes) })?;
+        let planned = |server, actions: &[Action]| {
+            if let Some(what) = Busy::of(server, actions) {
+                busy(what);
+            }
+        };
+        let notes = rt.block_on(async { service::up_with(&svc, &service::System, &client_name(), &planned).await.map(|up| up.notes) })?;
         if svc.manager == Manager::Launchd {
             runtime::collect(&svc.silo_home);
         }
@@ -301,15 +337,18 @@ async fn up(svc: &Service) -> anyhow::Result<Vec<String>> {
 /// Bring the server up as `svc` runs it: install or refresh the launchd
 /// job, take over a server of another build live, adopt an unmanaged one,
 /// or start a plain server. Failures are logged; the connection loop
-/// reports what it then finds and retries. Whether it succeeded.
-async fn ensure(svc: &Service) -> bool {
-    match up(svc).await {
+/// reports what it then finds and retries. Whether it succeeded. The
+/// windows are told what is going on ([`ConnEvent::Busy`]).
+async fn ensure(svc: &Service, tx: &mpsc::UnboundedSender<ConnEvent>) -> bool {
+    let events = tx.clone();
+    match up(svc, move |what| drop(events.send(ConnEvent::Busy(Some(what))))).await {
         Ok(notes) => {
             notes.iter().for_each(|note| tracing::info!("service: {note}"));
             true
         }
         Err(error) => {
             tracing::warn!("start server: {error:#}");
+            let _ = tx.send(ConnEvent::Busy(None));
             false
         }
     }
@@ -399,7 +438,7 @@ fn revive_with(svc: &Service, runner: &dyn service::Runner) -> anyhow::Result<Op
 pub async fn upgrade(svc: &Service, server: &IncompatibleServer) -> anyhow::Result<Upgraded> {
     let upgraded = silo_client::mismatch::upgrade(&svc.silo_home, &svc.exe, server).await?;
     tracing::info!(?upgraded, "upgraded server");
-    up(svc).await?;
+    up(svc, |_| {}).await?;
     Ok(upgraded)
 }
 
@@ -521,7 +560,7 @@ async fn run(mut transport: Transport, tx: mpsc::UnboundedSender<ConnEvent>, pau
         if let Transport::Local { service: Ok(service), .. } = &transport
             && ensured.is_due()
         {
-            ensured.done(ensure(service).await);
+            ensured.done(ensure(service, &tx).await);
         }
         // A stopped server accepts the socket but never answers the hello.
         let limit = if remote { silo_client::PING_TIMEOUT_IROH } else { silo_client::PING_TIMEOUT_LOCAL };
@@ -572,6 +611,7 @@ async fn run(mut transport: Transport, tx: mpsc::UnboundedSender<ConnEvent>, pau
                 let mut relay_checked = relay_reported;
                 let mut stale = control.stale();
                 let mut hung = false;
+                let mut updated = false;
                 loop {
                     tokio::select! {
                         event = events.recv() => {
@@ -590,7 +630,8 @@ async fn run(mut transport: Transport, tx: mpsc::UnboundedSender<ConnEvent>, pau
                         // back to the new server).
                         () = ensured.wait(), if local.is_some() => {
                             if let Some(service) = &local {
-                                ensured.done(ensure(service).await);
+                                updated = ensure(service, &tx).await;
+                                ensured.done(updated);
                             }
                         }
                         () = &mut heartbeat => {
@@ -647,6 +688,10 @@ async fn run(mut transport: Transport, tx: mpsc::UnboundedSender<ConnEvent>, pau
                 if tx.send(ConnEvent::Disconnected(reason.into())).is_err() {
                     return;
                 }
+                // Its successor is up already: not offline, about to connect.
+                if updated && !hung {
+                    let _ = tx.send(ConnEvent::Busy(Some(Busy::Updating)));
+                }
             }
             Err(error) => {
                 if let Some(server) = error.downcast_ref::<IncompatibleServer>() {
@@ -678,7 +723,10 @@ async fn run(mut transport: Transport, tx: mpsc::UnboundedSender<ConnEvent>, pau
                 }
                 tracing::debug!("connect failed: {error:#}");
                 let delay = match classify(&error) {
-                    Failure::Upgrading => UPGRADING_RETRY,
+                    Failure::Upgrading => {
+                        let _ = tx.send(ConnEvent::Busy(Some(Busy::Updating)));
+                        UPGRADING_RETRY
+                    }
                     Failure::NotPaired => {
                         let _ = tx.send(ConnEvent::NotPaired);
                         return;
@@ -730,6 +778,16 @@ fn quit_requested(transport: &Transport, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_brought_up_says_whether_it_starts_or_updates() {
+        use service::Server;
+        assert_eq!(Busy::of(Server::Other, &[Action::Takeover, Action::Kickstart]), Some(Busy::Updating));
+        assert_eq!(Busy::of(Server::Absent, &[Action::Kickstart]), Some(Busy::Starting));
+        assert_eq!(Busy::of(Server::Current, &[]), None, "nothing to do, nothing to say");
+        assert_eq!(Busy::Updating.text(None), "Updating Silo…");
+        assert_eq!(Busy::Updating.text(Some("studio")), "Updating Silo on studio…");
+    }
 
     #[test]
     fn a_view_id_is_made_once_and_kept() {

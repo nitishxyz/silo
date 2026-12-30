@@ -18,7 +18,7 @@ use silo_proto::{
 
 use crate::{
     cache::{self, CacheWriter, CachedTree},
-    conn::ConnEvent,
+    conn::{Busy, ConnEvent},
     hosts::{self, AppState, HostInfo, HostState, RemoteHost},
     notifications::{self, Seen},
 };
@@ -29,6 +29,8 @@ pub struct HostEntry {
     pub info: HostInfo,
     pub state: HostState,
     pub control: Option<Control>,
+    /// Its server is starting or updating.
+    pub busy: Option<Busy>,
     /// Sessions, oldest first (the order of their ⌃⌘ shortcuts).
     pub sessions: Vec<SessionSummary>,
     /// Stop Server: the connection loop waits instead of respawning.
@@ -304,7 +306,7 @@ impl HostsState {
         });
         let sessions = tree.as_ref().map(|t: &CachedTree| t.sessions.clone()).unwrap_or_default();
         let state = HostState::Connecting;
-        self.entries.push(HostEntry { info, state, control: None, sessions, paused, incompatible: None, removed: false });
+        self.entries.push(HostEntry { info, state, control: None, busy: None, sessions, paused, incompatible: None, removed: false });
         self.owned.push(Owned { conn: Some(conn), cache, tree, restored });
         cx.notify();
         index
@@ -379,7 +381,11 @@ impl HostsState {
             event = ConnEvent::Disconnected(crate::share::ENDED.into());
         }
         let entry = &mut self.entries[host];
+        if !matches!(event, ConnEvent::Event(_) | ConnEvent::Resync | ConnEvent::Addr(_) | ConnEvent::Relayed(..)) {
+            entry.busy = None;
+        }
         match &mut event {
+            ConnEvent::Busy(busy) => entry.busy = *busy,
             ConnEvent::Connected(control) => {
                 entry.state = HostState::Connected;
                 entry.control = Some(control.clone());

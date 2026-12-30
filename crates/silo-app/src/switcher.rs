@@ -443,6 +443,7 @@ mod tests {
             info: HostInfo::local(std::env::temp_dir(), Err("test".into())),
             state: HostState::Connected,
             control: None,
+            busy: None,
             sessions: sessions
                 .iter()
                 .map(|(id, name)| SessionSummary {

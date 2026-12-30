@@ -399,6 +399,14 @@ pub struct Up {
 /// An action fails, the server does not come up, [`NotUpgraded`], or
 /// [`silo_proto::OtherChannel`] (nothing is done to that server).
 pub async fn up(svc: &Service, runner: &dyn Runner, client_name: &str) -> anyhow::Result<Up> {
+    up_with(svc, runner, client_name, &|_, _| {}).await
+}
+
+/// [`up`], telling `planned` the server found and what will be done about it before doing it (it can take seconds).
+///
+/// # Errors
+/// As [`up`].
+pub async fn up_with(svc: &Service, runner: &dyn Runner, client_name: &str, planned: &(dyn Fn(Server, &[Action]) + Sync)) -> anyhow::Result<Up> {
     let home = &svc.silo_home;
     let deadline = Instant::now() + Duration::from_secs(5);
     let (server, control) = loop {
@@ -413,6 +421,7 @@ pub async fn up(svc: &Service, runner: &dyn Runner, client_name: &str) -> anyhow
     let state = svc.probe(runner, server)?;
     let actions = plan_up(&state);
     tracing::info!(manager = ?svc.manager, ?server, loaded = state.loaded, running = state.running, stale = state.installed != state.desired, ?actions, "service up");
+    planned(server, &actions);
     let notes = match svc.apply(runner, &actions) {
         Ok(notes) => notes,
         Err(error) if probe_server(home, client_name).await.0 == Server::Other => {

@@ -491,8 +491,18 @@ impl Workspace {
         let Some(tree) = self.shared.read(cx).tree(self.active_host).cloned() else {
             return;
         };
-        self.status = Some(Status::warning(OFFLINE));
+        self.status = Some(self.away());
         self.set_view(tree.view, window, cx);
+    }
+
+    /// The status while the active host's last known content shows: what its server is going through, else offline.
+    fn away(&self) -> Status {
+        let Some(host) = self.hosts.get(self.active_host) else { return Status::warning(OFFLINE) };
+        match (host.busy, &host.state) {
+            (Some(busy), _) => Status::progress(busy.text((!host.info.local).then_some(host.info.name.as_str()))),
+            (None, HostState::Connecting) => Status::progress(format!("Connecting to {}…", host.info.name)),
+            _ => Status::warning(OFFLINE),
+        }
     }
 
     pub(crate) fn control(&self) -> Option<Control> {
@@ -642,13 +652,21 @@ impl Workspace {
                     } else if reason == crate::share::ENDED {
                         Status::warning(crate::share::ENDED)
                     } else if self.view.is_some() {
-                        Status::warning(OFFLINE)
+                        self.away()
                     } else {
                         Status::error(format!("Server unavailable: {reason}"))
                     });
                 }
             }
-            ConnEvent::Quit | ConnEvent::Addr(_) => {}
+            // An incompatible server's card says what there is to say.
+            ConnEvent::Busy(_) if active && self.hosts[host].incompatible.is_none() => {
+                if self.hosts[host].busy.is_none() && self.control().is_some() {
+                    self.clear_status();
+                } else {
+                    self.status = Some(self.away());
+                }
+            }
+            ConnEvent::Busy(_) | ConnEvent::Quit | ConnEvent::Addr(_) => {}
             ConnEvent::Relayed(path, advice) if active => {
                 let name = self.hosts.get(host).map_or("This host", |h| h.info.name.as_str());
                 let hint = silo_client::direct::relay_hint(name, path, advice);
