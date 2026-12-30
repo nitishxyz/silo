@@ -282,3 +282,33 @@ async fn a_daemon_opening_its_store_answers_starting_and_a_second_start_leaves_i
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+#[tokio::test]
+async fn run_waits_for_the_session_s_background_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("script.json");
+    let say = |text: &str| {
+        vec![
+            StreamEvent::TextDelta { text: text.into() },
+            StreamEvent::PartDone { part: Part::text(text) },
+            StreamEvent::Finish { reason: FinishReason::Stop, response_id: None },
+        ]
+    };
+    let input = serde_json::json!({"command":"sleep 1.5; echo built","background":true});
+    let start_job = vec![
+        StreamEvent::PartDone {
+            part: Part::ToolCall { call_id: "call-1".into(), name: "shell".into(), input, kind: CallKind::Function, opaque: None },
+        },
+        StreamEvent::Finish { reason: FinishReason::ToolUse, response_id: None },
+    ];
+    let steps = vec![start_job, say("Building."), say("It is built.")];
+    std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"steps": steps})).unwrap()).unwrap();
+    let _server = start(home.path(), Some(&path)).await;
+    let mut run = args(home.path(), &["run", "--model", "test/script", "--approve", "auto", "build it"]);
+    run.current_dir(home.path());
+    let out = output(run).await;
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Waiting for background commands"), "{stderr}");
+    assert!(stdout.contains("Building.") && stdout.contains("It is built."), "{stdout}");
+}
