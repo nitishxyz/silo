@@ -12,6 +12,7 @@ pub mod frame;
 pub mod mcp;
 pub mod model;
 pub mod paths;
+pub mod shell_label;
 pub mod timing;
 
 pub use control::*;
