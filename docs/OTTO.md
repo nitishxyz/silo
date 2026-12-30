@@ -568,7 +568,10 @@ pub struct ToolSpec {
   `load_tools` (names and `prefix*` patterns; the longest matching pattern decides, a tie goes to shown); a tool
   in neither is not granted. With both empty (the built-in `build`) every tool of the family is granted with
   its own default (`Loading`). Session meta `tools` is the whole grant, `loadable` the deferred part (absent:
-  each tool's default).
+  each tool's default). `defaults` among the `tools` means every tool with its own default plus the exceptions the
+  lists name (`disallowedTools` leaves tools out), so MCP servers and tools added later are granted; a list without
+  it is strict. A user's session takes its agent's current grant each time it is opened (`Runtime::regrant`); a child
+  keeps the one its parent gave it, and a session whose agent is gone the one it has.
 - **Async tools**: native `async: true` on OpenAI. Elsewhere the call returns a job handle; the result is injected
   later as a system item, plus a `wait` tool.
 
@@ -888,14 +891,17 @@ nav/aside/header/footer; a candidate with under 200 characters and under a third
 - **Agents** as markdown with frontmatter (`name, description, model, tools, loadable, disallowedTools, effort,
   approval_mode`/`permissionMode`) in user `agents/`, `.claude/agents/` and `.otto/agents/` (later wins).
   Claude Code tool names map to otto's (`Read`→`read`, `Bash`→`shell`, …), `model: inherit` keeps the session's
-  model, `*` suffixes grant prefixes. The only built-in is `build`. A session started with an agent, or switched
+  model, `*` suffixes grant prefixes. The built-ins are `build` and `studio`. **A file named like a built-in holds
+  only what the user changed**: description, prompt and tools it leaves out are the built-in's as the running version
+  has them. `agents.save` drops what equals the built-in, and at start otto trims the whole copies it used to write
+  in the user's folder (`agents::slim`). A session started with an agent, or switched
   to one, takes its model (unless one is given), effort and approval mode.
   - `agents.get {name, cwd?}` → `AgentDef {name, description, model, effort, approval_mode, prompt, tools,
     loadable, disallowed, scope: builtin|user|project, overrides_builtin}`; `agents.save {agent, previous_name?,
     cwd?}` writes `<config>/agents/<name>.md` (user) or `<cwd>/.otto/agents/<name>.md` (project) and returns it
     read back; a different `previous_name` removes that scope's old file (rename; clone is a save under a new
     name). Names are 1–64 of `[A-Za-z0-9_-]`. `agents.delete {name, scope, cwd?}` removes the file the scope's
-    definition was read from (`.claude/agents` counts as project); deleting an override of `build` resets it,
+    definition was read from (`.claude/agents` counts as project); deleting an override of a built-in resets it,
     the built-in itself can't be deleted. `tools.catalog {cwd?}` lists every grantable tool (the default
     model's family, `skill`, `subagent`, extras, `cwd`'s MCP tools) with its own default loading.
 - **Skills**: `SKILL.md` folders (user `skills/`, `.claude/skills`, `.agents/skills`, `.otto/skills`), loaded on

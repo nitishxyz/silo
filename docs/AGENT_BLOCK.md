@@ -612,7 +612,7 @@ named by folder only.
   a built-in (`overrides_builtin` from `agents.get`), the description on one muted line, a model chip (`Session
   model` when it inherits). Actions: `New`; Clone (`copy`, `agents.get` then a new agent `<name>-copy`, numbered when
   taken, its name focused and selected); Delete (`close`) or, for an override, Reset (`rotate-ccw`), each confirmed
-  inline. Built-ins have no delete: editing one saves an override.
+  inline. Built-ins have no delete: editing one saves just what changed, and the rest follows otto's updates.
 - **Editor** (`agents.get`): back, the name as title, Save (disabled while unchanged). Name, description, `Saved in`
   (`Yours` | `Project · <folder>`), model (`Session model` + the signed-in providers' models), effort (Default, Low,
   Medium, High, Max), approvals (`Session default`, Auto, Ask, Ask all). The prompt is a multi-line editor that grows
@@ -621,9 +621,10 @@ named by folder only.
   matches `tools`, Loadable if it matches `loadable`, else Off (`disallowed` is Off too); with both empty every tool
   sits in its own `loading` (`Defaults`). Chips: name, source glyph (built-in `bot`, silo `laptop`, MCP `plug`,
   extension `agent`), tooltip with description and effects. An MCP server is one `mcp__<server>__*` chip with its
-  count; its menu shows its tools, each movable alone (the lists then name them; a server whose tools share a column
-  is its pattern again). Drag chips between columns, or click one for `Move to …` (the keyboard path). Any move makes
-  the lists explicit; `Use defaults` empties both. Patterns naming no listed tool (a server not running) are kept.
+  count; its menu shows its tools, each movable alone. Drag chips between columns, or click one for `Move to …` (the keyboard path). A move
+  changes only what moved: on the defaults it is an exception (`defaults` in `tools`, Off in `disallowedTools`), shown
+  as `Defaults, with your changes`, and tools and MCP servers added later still arrive. An agent with its own strict
+  list says `Custom`. `Use defaults` drops all of it. Patterns naming no listed tool (a server not running) are kept.
 - **Saving:** `agents.save` with `previous_name` on a rename; moving an agent to the other scope saves it there and
   deletes the old definition. Problems show inline in a few words (`Name the agent`, `That name is taken`, `Grant a
   tool, or use defaults`, otto's reason without paths). Leaving with changes (back, another tab, Back to the chat)

@@ -5,10 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Built-in agent names; a user or project file of the same name overrides one.
+/// Built-in agent names; a user or project file of the same name changes one: what it gives replaces the built-in's,
+/// everything else stays the built-in's, as this version has it.
 pub const BUILTINS: &[&str] = &["build", "studio"];
 /// The `studio` agent's prompt (its body; frontmatter, if any, is dropped).
 const STUDIO: &str = include_str!("../agents/studio.md");
+/// In an agent's `tools`: every tool, each with its own loading, also ones added later (MCP servers, a new version's).
+/// The names next to it are shown, those in `loadable` wait behind `load_tools`, `disallowedTools` are left out.
+pub const DEFAULTS: &str = "defaults";
 #[derive(Clone, Debug, Default)]
 pub struct Agent {
     pub name: String,
@@ -139,9 +143,7 @@ fn scan(dir: &Path, scope: AgentScope) -> Vec<Agent> {
     paths.into_iter().filter_map(|path| Some(parse(&path, &std::fs::read_to_string(&path).ok()?, scope))).collect()
 }
 
-/// Built-ins, then user `agents/`, project `.claude/agents/` and `.otto/agents/`;
-/// later definitions replace earlier ones of the same name.
-pub fn discover(root: &Path, user: &Path) -> Vec<Agent> {
+fn builtins() -> BTreeMap<String, Agent> {
     let build = Agent {
         name: "build".into(),
         description: "Implements changes end to end".into(),
@@ -188,10 +190,22 @@ pub fn discover(root: &Path, user: &Path) -> Vec<Agent> {
         loadable: vec!["*".into()],
         ..Default::default()
     };
-    let mut agents = BTreeMap::from([(build.name.clone(), build), (studio.name.clone(), studio)]);
+    BTreeMap::from([(build.name.clone(), build), (studio.name.clone(), studio)])
+}
+
+/// Built-ins, then user `agents/`, project `.claude/agents/` and `.otto/agents/`;
+/// later definitions replace earlier ones of the same name. One named like a built-in takes what it leaves out from it.
+pub fn discover(root: &Path, user: &Path) -> Vec<Agent> {
+    let builtins = builtins();
+    let mut agents = builtins.clone();
     for scope in [AgentScope::User, AgentScope::Project] {
         for dir in dirs(root, user, scope) {
-            agents.extend(scan(&dir, scope).into_iter().map(|a| (a.name.clone(), a)));
+            for mut agent in scan(&dir, scope) {
+                if let Some(builtin) = builtins.get(&agent.name) {
+                    agent.complete(builtin);
+                }
+                agents.insert(agent.name.clone(), agent);
+            }
         }
     }
     agents.into_values().collect()
@@ -202,7 +216,60 @@ fn find(root: &Path, user: &Path, scope: AgentScope, name: &str) -> Option<Agent
     dirs(root, user, scope).iter().flat_map(|dir| scan(dir, scope)).rfind(|a| a.name == name)
 }
 
+/// The user's changes to built-in agents used to be saved as whole copies, which kept the built-in as it was that
+/// day: written again as just the changes, while the rest still reads the same.
+pub(crate) fn slim(user: &Path) {
+    let builtins = builtins();
+    for agent in scan(&user.join("agents"), AgentScope::User) {
+        let Some(path) = agent.path.clone().filter(|_| builtins.contains_key(&agent.name)) else { continue };
+        let def = agent.def();
+        let changes = changes(&def);
+        if changes != def
+            && let Err(error) = replace(&path, &render(&changes))
+        {
+            tracing::warn!(agent = %def.name, %error, "agent file not updated");
+        }
+    }
+}
+
+/// `def` without what it shares with the built-in of its name.
+fn changes(def: &AgentDef) -> AgentDef {
+    let mut def = def.clone();
+    let Some(builtin) = builtins().remove(&def.name) else { return def };
+    if def.description.trim() == builtin.description {
+        def.description.clear();
+    }
+    if def.prompt.trim() == builtin.prompt {
+        def.prompt.clear();
+    }
+    if (&def.tools, &def.loadable) == (&builtin.tools, &builtin.loadable) {
+        def.tools.clear();
+        def.loadable.clear();
+    }
+    def
+}
+
+/// Write `path` in one step.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let temporary = path.with_file_name(format!(".{}.tmp", path.file_name().unwrap_or_default().to_string_lossy()));
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(&temporary, path)
+}
+
 impl Agent {
+    /// What the definition leaves out, as `builtin` has it. `tools` and `loadable` are one choice.
+    fn complete(&mut self, builtin: &Self) {
+        if self.description.is_empty() {
+            self.description.clone_from(&builtin.description);
+        }
+        if self.prompt.is_empty() {
+            self.prompt.clone_from(&builtin.prompt);
+        }
+        if self.tools.is_empty() && self.loadable.is_empty() {
+            self.tools.clone_from(&builtin.tools);
+            self.loadable.clone_from(&builtin.loadable);
+        }
+    }
     #[must_use]
     pub fn def(self) -> AgentDef {
         AgentDef {
@@ -275,9 +342,7 @@ pub(crate) fn save(root: Option<&Path>, user: &Path, def: &AgentDef, previous: O
     // Another file of this folder defining the same name would shadow the new one.
     stale.extend(scan(&dir, def.scope).into_iter().filter(|a| a.name == def.name).filter_map(|a| a.path));
     std::fs::create_dir_all(&dir)?;
-    let temporary = dir.join(format!(".{}.md.tmp", def.name));
-    std::fs::write(&temporary, render(def))?;
-    std::fs::rename(&temporary, &target)?;
+    replace(&target, &render(&changes(def)))?;
     for path in stale.into_iter().filter(|p| *p != target) {
         std::fs::remove_file(path)?;
     }

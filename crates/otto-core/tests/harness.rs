@@ -1178,3 +1178,58 @@ async fn chat_compaction_retries_blank_once_but_not_refusal() {
     assert_eq!(model.requests.lock().unwrap().len(), 4);
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_changed_builtin_agent_keeps_following_otto() {
+    use otto_proto::{AgentDef, AgentScope};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("user/agents/build.md");
+    let runtime = || Runtime::new(config(dir.path(), Store::open_in_memory().unwrap(), Scripted::new(vec![])));
+    let r = runtime().await.unwrap();
+    let build = r.agent("build", None).unwrap();
+    // A whole copy with another model, as otto saved it before.
+    write(&file, &format!("---\nname: build\ndescription: {}\nmodel: test/other\n---\n{}\n", build.description, build.prompt));
+    r.shutdown().await.unwrap();
+    let r = runtime().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "---\nname: build\nmodel: test/other\n---\n\n", "only the change is left");
+    let mine = r.agent("build", None).unwrap();
+    assert_eq!((mine.model.as_deref(), &mine.prompt, &mine.description), (Some("test/other"), &build.prompt, &build.description));
+    // Saving another change to it, the model too.
+    let studio = r.agent("studio", None).unwrap();
+    let saved = r.save_agent(&AgentDef { scope: AgentScope::User, effort: Some("low".into()), ..studio.clone() }, None, None).unwrap();
+    assert_eq!((&saved.prompt, &saved.tools, &saved.loadable), (&studio.prompt, &studio.tools, &studio.loadable));
+    assert_eq!(std::fs::read_to_string(dir.path().join("user/agents/studio.md")).unwrap(), "---\nname: studio\neffort: low\n---\n\n");
+    r.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn defaults_with_exceptions_grant_tools_added_later_and_reach_old_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("user/agents/build.md");
+    // The frozen list an edit used to leave: no MCP tools.
+    write(&file, "---\nname: build\ntools: read, shell\n---\n");
+    let db = dir.path().join("db");
+    let r = Runtime::new(config(dir.path(), Store::open(&db).unwrap(), Scripted::new(vec![]))).await.unwrap();
+    r.add_source(Arc::new(Source { grown: Default::default() }));
+    let project = r.open_project(dir.path()).await.unwrap();
+    let s = r.create_session(CreateSession { project_id: project.id, cwd: dir.path().into(), ..Default::default() }).await.unwrap();
+    let id = s.id.clone();
+    assert!(!r.tools(&id).await.unwrap().iter().any(|t| t.name == "mcp__fake__alpha"));
+    r.shutdown().await.unwrap();
+    drop((s, r));
+    write(&file, "---\nname: build\ntools: defaults, web_search\nloadable: glob\ndisallowedTools: shell\n---\n");
+    let model = Scripted::new(vec![text("hi")]);
+    let r = Runtime::new(config(dir.path(), Store::open(&db).unwrap(), model.clone())).await.unwrap();
+    r.add_source(Arc::new(Source { grown: Default::default() }));
+    let s = r.session(&id).await.unwrap();
+    let (_, mut live) = r.subscribe(&id, 0).await.unwrap();
+    say(&s, "hello", Delivery::Queue).await;
+    finish(&mut live).await;
+    let request = model.requests.lock().unwrap()[0].clone();
+    let shown = |name: &str| request.tools.iter().any(|t| t.name == name);
+    assert!(shown("read") && shown("web_search"), "own loading, and one shown as an exception");
+    assert!(!shown("glob") && !shown("mcp__fake__alpha") && !shown("shell"));
+    let loader = &request.tools.iter().find(|t| t.name == "load_tools").unwrap().description;
+    assert!(loader.contains("mcp__fake__alpha") && loader.contains("\nglob: ") && !loader.contains("\nshell: "), "{loader}");
+    r.shutdown().await.unwrap();
+}

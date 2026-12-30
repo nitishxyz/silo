@@ -201,6 +201,8 @@ impl Runtime {
                 Ok(())
             })
             .await?;
+        let user = runtime.0.config.user_config_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::agents::slim(&user)).await;
         runtime.spawn_model_refresh();
         runtime.spawn_maintenance();
         runtime.spawn_move_large();
@@ -564,15 +566,25 @@ impl Runtime {
         narrow: Option<&[String]>,
     ) -> Result<(Vec<String>, Option<Vec<String>>, Vec<String>)> {
         let listed = !agent.tools.is_empty() || !agent.loadable.is_empty();
-        let mut grant: Vec<String> = if !listed {
+        let defaults = crate::agents::DEFAULTS;
+        let every = || {
             otto_tools::registry::tools_for_family(family)
                 .iter()
                 .map(|t| t.spec().name.clone())
                 .chain(["skill".into(), "subagent".into(), "mcp__*".into(), crate::tools::SILO_SOURCE.into()])
                 .chain(self.extra_tools().iter().map(|t| t.spec().name.clone()))
-                .collect()
+                .collect::<Vec<_>>()
+        };
+        let mut grant: Vec<String> = if !listed {
+            every()
         } else {
-            agent.tools.iter().chain(&agent.loadable).cloned().collect()
+            let mut listed: Vec<String> = agent.tools.iter().filter(|t| *t != defaults).chain(&agent.loadable).cloned().collect();
+            if agent.tools.iter().any(|t| t == defaults) {
+                // What follows it keeps its own loading (`tools::behind_loader`).
+                listed.push(defaults.into());
+                listed.extend(every());
+            }
+            listed
         };
         let mut loadable = listed.then(|| agent.loadable.clone());
         let mut denied = agent.disallowed.clone();
@@ -580,6 +592,7 @@ impl Runtime {
             let parent = self.db(move |s| Ok(s.session(&parent)?.ok_or(Error::Closed)?.meta)).await?;
             if let Some(allowed) = parent["tools"].as_array() {
                 let allowed = |tool: &String| allowed.iter().filter_map(|v| v.as_str()).any(|p| crate::tools::pattern(p, tool));
+                let allowed = |tool: &String| tool == defaults || allowed(tool);
                 grant.retain(allowed);
                 loadable.iter_mut().for_each(|l| l.retain(allowed));
             }
@@ -591,7 +604,10 @@ impl Runtime {
         if let Some(narrow) = narrow {
             let within =
                 |patterns: &[String]| narrow.iter().filter(|n| patterns.iter().any(|p| crate::tools::pattern(p, n))).cloned().collect::<Vec<_>>();
-            grant = within(&grant);
+            grant = match grant.iter().position(|t| t == defaults) {
+                Some(at) => [within(&grant[..at]), vec![defaults.into()], within(&grant[at + 1..])].concat(),
+                None => within(&grant),
+            };
             loadable = loadable.map(|l| within(&l));
         }
         if (loadable.as_ref().is_some_and(|l| !l.is_empty())
@@ -621,9 +637,33 @@ impl Runtime {
                 with_context(s, models.as_ref(), row)
             })
             .await?;
+        let row = self.regrant(row).await?;
         let handle = crate::session::spawn(self.clone(), row).await?;
         actors.insert(id.into(), handle.clone());
         Ok(handle)
+    }
+    /// A session of the user's opens with the tools its agent has now, not those of the day it was created. A child
+    /// keeps what its parent could give it.
+    async fn regrant(&self, mut row: otto_store::Session) -> Result<otto_store::Session> {
+        if crate::subagents::subagent(&row) || !row.meta["tools"].is_array() {
+            return Ok(row);
+        }
+        let project = row.project_id.clone();
+        let Some(root) = self.db(move |s| Ok(s.project(&project)?.map(|p| p.root))).await? else { return Ok(row) };
+        let found = crate::agents::discover(Path::new(&root), &self.0.config.user_config_dir).into_iter().find(|a| a.name == row.agent);
+        let (Some(agent), Ok(model)) = (found, self.0.config.models.resolve(&row.provider, &row.model)) else { return Ok(row) };
+        let narrow: Option<Vec<String>> = serde_json::from_value(row.meta["grant"].clone()).unwrap_or_default();
+        let (grant, loadable, denied) = self.grants(&agent, &crate::session::family(model.as_ref()), None, narrow.as_deref()).await?;
+        let mut meta = row.meta.clone();
+        meta["tools"] = serde_json::json!(grant);
+        meta["loadable"] = serde_json::json!(loadable);
+        meta["denied_tools"] = serde_json::json!(denied);
+        if meta != row.meta {
+            row.meta = meta.clone();
+            let id = row.id.clone();
+            self.db(move |s| Ok(s.set_meta(&id, &meta)?)).await?;
+        }
+        Ok(row)
     }
     pub async fn list_sessions(&self, project: &str, include_archived: bool) -> Result<Vec<SessionInfo>> {
         let project = project.to_owned();

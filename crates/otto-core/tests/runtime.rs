@@ -36,7 +36,8 @@ async fn legacy_deferred_grant_gets_loader_without_expanding_grant() {
         .create_session(otto_store::NewSession {
             project_id: project.id,
             parent_id: None,
-            agent: "build".into(),
+            // Its definition is gone: the session keeps the grant it has.
+            agent: "gone".into(),
             model: "test".into(),
             provider: "test".into(),
             title: String::new(),

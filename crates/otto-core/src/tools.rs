@@ -77,12 +77,20 @@ fn deferred(cx: &Context, all: &[Arc<dyn Tool>]) -> Vec<ToolSpec> {
 /// Whether a granted tool waits behind `load_tools`. The session's `loadable`
 /// list decides against the shown rest of `tools` (the longest matching pattern
 /// wins, a tie goes to shown); without that list, or for a tool reached only
-/// through `implied`, the tool's own default.
+/// through `implied` or granted by [`crate::agents::DEFAULTS`] (what follows it), the tool's own default.
 pub(crate) fn behind_loader(live: &Live, spec: &ToolSpec) -> bool {
     let Some(loadable) = live.row.meta["loadable"].as_array() else { return spec.loading == Loading::Deferred };
     let loadable: Vec<&str> = loadable.iter().filter_map(Value::as_str).collect();
     let best = |patterns: &mut dyn Iterator<Item = &str>| patterns.filter(|p| grants(p, spec)).map(str::len).max();
-    let shown = best(&mut live.row.meta["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|p| !loadable.contains(p)));
+    let shown = best(
+        &mut live.row.meta["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take_while(|p| *p != crate::agents::DEFAULTS)
+            .filter(|p| !loadable.contains(p)),
+    );
     match (shown, best(&mut loadable.iter().copied())) {
         (None, None) => spec.loading == Loading::Deferred,
         (shown, loadable) => loadable > shown,

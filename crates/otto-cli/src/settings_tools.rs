@@ -25,7 +25,7 @@ const TOOLS: &[(&str, &str, bool, &str)] = &[
         "otto_agent_save",
         "agents.save",
         true,
-        "Create or change an otto agent definition (user scope: otto's agents folder for every project; project scope: <cwd>/.otto/agents). Pass the whole definition (read it with otto_agent_get first); previous_name renames or clones. Tool grants are names or prefix* patterns; silo:* grants every tool from Silo (browser, terminal, files and tools provided through it). The user approves it in Silo.",
+        "Create or change an otto agent definition (user scope: otto's agents folder for every project; project scope: <cwd>/.otto/agents). Pass the whole definition (read it with otto_agent_get first); previous_name renames or clones. A built-in agent (build, studio) keeps following otto's updates in everything you leave as it is. Tool grants are names or prefix* patterns; empty lists, or defaults in tools next to exceptions, grant every tool including ones added later, and a list without it grants only what it names; silo:* grants every tool from Silo (browser, terminal, files and tools provided through it). The user approves it in Silo.",
     ),
     (
         "otto_agent_delete",

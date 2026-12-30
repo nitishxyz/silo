@@ -84,6 +84,29 @@ fn group_pattern(server: &str) -> String {
     format!("mcp__{server}__*")
 }
 
+/// In `tools`: every tool with its own loading, also ones added later; what else the lists name are exceptions
+/// (`otto_core::agents::DEFAULTS`).
+const DEFAULTS: &str = "defaults";
+
+/// The length of the pattern of `list` that matches `tool` best (otto's rule: the longest wins).
+fn best(list: &[String], tool: &ToolCatalogEntry) -> Option<usize> {
+    list.iter().filter(|p| glob(p, &tool.name) || (*p == "silo:*" && tool.source == "silo")).map(String::len).max()
+}
+
+/// `names` as list entries: an MCP server all of whose tools are among them is its `mcp__<server>__*` group, which
+/// covers the tools it gets later too.
+fn entries(catalog: &[ToolCatalogEntry], names: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for tool in catalog.iter().filter(|t| names.contains(&t.name)) {
+        let whole = server(tool).filter(|s| catalog.iter().all(|t| server(t) != Some(*s) || names.contains(&t.name)));
+        let entry = whole.map_or_else(|| tool.name.clone(), group_pattern);
+        if !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
 /// An agent's `tools` and `loadable`. Not `custom` (both empty): every
 /// tool, each with its own loading.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -98,17 +121,21 @@ impl Grant {
         Self { tools: def.tools.clone(), loadable: def.loadable.clone(), custom: !def.tools.is_empty() || !def.loadable.is_empty() }
     }
 
+    /// Every tool, with exceptions at most: a tool added later is granted.
+    fn open(&self) -> bool {
+        !self.custom || self.tools.iter().any(|t| t == DEFAULTS)
+    }
+
     pub(crate) fn column(&self, tool: &ToolCatalogEntry, disallowed: &[String]) -> Column {
-        if disallowed.iter().any(|p| glob(p, &tool.name)) {
-            Column::Off
-        } else if !self.custom {
-            if tool.loading == "deferred" { Column::Loadable } else { Column::Default }
-        } else if self.tools.iter().any(|p| glob(p, &tool.name)) {
-            Column::Default
-        } else if self.loadable.iter().any(|p| glob(p, &tool.name)) {
-            Column::Loadable
-        } else {
-            Column::Off
+        if best(disallowed, tool).is_some() {
+            return Column::Off;
+        }
+        match (best(&self.tools, tool), best(&self.loadable, tool)) {
+            (None, None) if !self.open() => Column::Off,
+            (None, None) if tool.loading == "deferred" => Column::Loadable,
+            (None, None) => Column::Default,
+            (shown, loadable) if loadable > shown => Column::Loadable,
+            _ => Column::Default,
         }
     }
 
@@ -116,52 +143,41 @@ impl Grant {
         catalog.iter().map(|t| self.column(t, disallowed)).collect()
     }
 
-    /// The lists giving each catalog tool its column: an MCP server whose
-    /// tools share one column is its `mcp__<server>__*` group; patterns of
-    /// `previous` that name no catalog tool (a server not running now) stay.
-    pub(crate) fn from_columns(catalog: &[ToolCatalogEntry], columns: &[Column], previous: &Self) -> Self {
-        let unknown = |list: &[String]| -> Vec<String> { list.iter().filter(|p| !catalog.iter().any(|t| glob(p, &t.name))).cloned().collect() };
-        let mut out = Self { tools: unknown(&previous.tools), loadable: unknown(&previous.loadable), custom: true };
-        let mut push = |column: Column, entry: String| {
-            let list = match column {
-                Column::Default => &mut out.tools,
-                Column::Loadable => &mut out.loadable,
-                Column::Off => return,
-            };
-            if !list.contains(&entry) {
-                list.push(entry);
-            }
+    /// Move `names` to `to`, changing nothing else: the lists keep their patterns, and what is granted by default
+    /// stays so, so tools and MCP servers added later still arrive.
+    pub(crate) fn move_to(&mut self, catalog: &[ToolCatalogEntry], disallowed: &mut Vec<String>, names: &[String], to: Column) {
+        let moved = |p: &String| {
+            let mut matches = catalog.iter().filter(|t| glob(p, &t.name)).peekable();
+            matches.peek().is_some() && matches.all(|t| names.contains(&t.name))
         };
-        let mut servers = HashSet::new();
-        for (i, tool) in catalog.iter().enumerate() {
-            let Some(server) = server(tool) else {
-                push(columns[i], tool.name.clone());
-                continue;
-            };
-            if !servers.insert(server) {
-                continue;
-            }
-            let members: Vec<usize> = (0..catalog.len()).filter(|m| self::server(&catalog[*m]) == Some(server)).collect();
-            if members.iter().all(|m| columns[*m] == columns[i]) {
-                push(columns[i], group_pattern(server));
+        // A denied pattern that covers more than what moves out of it leaves the rest denied.
+        for pattern in std::mem::take(disallowed) {
+            if to == Column::Off || !catalog.iter().any(|t| names.contains(&t.name) && glob(&pattern, &t.name)) {
+                disallowed.push(pattern);
             } else {
-                for m in members {
-                    push(columns[m], catalog[m].name.clone());
-                }
+                let rest: Vec<String> =
+                    catalog.iter().filter(|t| glob(&pattern, &t.name) && !names.contains(&t.name)).map(|t| t.name.clone()).collect();
+                disallowed.extend(rest);
             }
         }
-        out
-    }
-
-    /// `names` moved to `to`: explicit lists from then on.
-    pub(crate) fn moved(&self, catalog: &[ToolCatalogEntry], disallowed: &[String], names: &[String], to: Column) -> Self {
-        let mut columns = self.columns(catalog, disallowed);
-        for (i, tool) in catalog.iter().enumerate() {
-            if names.contains(&tool.name) {
-                columns[i] = to;
+        self.tools.retain(|p| !moved(p));
+        self.loadable.retain(|p| !moved(p));
+        let open = self.open();
+        let left: Vec<String> =
+            catalog.iter().filter(|t| names.contains(&t.name) && self.column(t, disallowed) != to).map(|t| t.name.clone()).collect();
+        let entries = entries(catalog, &left);
+        match to {
+            Column::Default => self.tools.extend(entries),
+            Column::Loadable => self.loadable.extend(entries),
+            Column::Off => disallowed.extend(entries),
+        }
+        if open {
+            self.tools.retain(|t| t != DEFAULTS);
+            self.custom = !self.tools.is_empty() || !self.loadable.is_empty();
+            if self.custom {
+                self.tools.insert(0, DEFAULTS.into());
             }
         }
-        Self::from_columns(catalog, &columns, self)
     }
 }
 
@@ -302,10 +318,7 @@ impl Draft {
     }
 
     fn move_tools(&mut self, catalog: &[ToolCatalogEntry], names: &[String], to: Column) {
-        if to != Column::Off {
-            self.def.disallowed.retain(|d| !names.contains(d));
-        }
-        self.grant = self.grant.moved(catalog, &self.def.disallowed, names, to);
+        self.grant.move_to(catalog, &mut self.def.disallowed, names, to);
     }
 }
 
@@ -1408,19 +1421,30 @@ impl AgentsSettings {
 
     fn render_tools(&self, draft: &Draft, search: &Entity<TextField>, cx: &mut Context<Self>) -> AnyElement {
         let query = search.read(cx).text.trim().to_lowercase();
-        let custom = draft.grant.custom;
+        let custom = draft.grant.custom || !draft.def.disallowed.is_empty();
+        let state = if !custom {
+            "Defaults"
+        } else if draft.grant.open() {
+            "Defaults, with your changes"
+        } else {
+            "Custom"
+        };
         let extra = div()
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(div().text_size(px(11.5)).text_color(rgb(theme::muted())).child(if custom { "Custom" } else { "Defaults" }))
-            .child(
-                Self::button("agents-tools-defaults", "Use defaults", false, custom)
-                    .h(px(22.0))
-                    .px(px(9.0))
-                    .text_size(px(11.5))
-                    .when(custom, |b| b.on_click(cx.listener(|this, _, _, cx| this.update_draft(cx, |d| d.grant = Grant::default())))),
-            )
+            .child(div().text_size(px(11.5)).text_color(rgb(theme::muted())).child(state))
+            .child(Self::button("agents-tools-defaults", "Use defaults", false, custom).h(px(22.0)).px(px(9.0)).text_size(px(11.5)).when(
+                custom,
+                |b| {
+                    b.on_click(cx.listener(|this, _, _, cx| {
+                        this.update_draft(cx, |d| {
+                            d.grant = Grant::default();
+                            d.def.disallowed.clear();
+                        });
+                    }))
+                },
+            ))
             .into_any_element();
         let columns = draft.grant.columns(&self.tools, &draft.def.disallowed);
         let filter = div()
@@ -1449,7 +1473,11 @@ impl AgentsSettings {
             .child(filter)
             .child(grid)
             .when(self.tools.is_empty(), |el| el.child(Self::note("No tools listed.")))
-            .when(!custom, |el| el.child(Self::note("Every tool, each with its own loading. Moving one makes the lists yours.")));
+            .child(Self::note(if draft.grant.open() {
+                "Every tool, each with its own loading, except those you move. New tools and MCP servers are added."
+            } else {
+                "Only these tools. New tools and MCP servers stay off until you move them here."
+            }));
         Self::titled("Tools", Some(extra), body.into_any_element())
     }
 
@@ -1687,40 +1715,56 @@ mod tests {
     }
 
     #[test]
-    fn agents_lists_rebuild_from_columns_with_mcp_groups() {
-        let catalog = catalog();
+    fn agents_moving_a_tool_changes_only_that_tool() {
+        let mut catalog = catalog();
         use Column::{Default as D, Loadable as L, Off as O};
-        let grant = Grant::from_columns(&catalog, &[D, O, L, L, L], &Grant::default());
-        assert_eq!(grant, Grant { tools: strings(&["read"]), loadable: strings(&["web_search", "mcp__github__*"]), custom: true });
-        let split = Grant::from_columns(&catalog, &[D, D, O, D, O], &Grant::default());
-        assert_eq!(split.tools, strings(&["read", "shell", "mcp__github__issues"]), "a split server lists its tools");
-        assert!(split.loadable.is_empty());
-        // A pattern naming no listed tool (a server not running) stays.
-        let previous = Grant { tools: strings(&["mcp__linear__*", "read"]), loadable: Vec::new(), custom: true };
-        assert_eq!(Grant::from_columns(&catalog, &[D, O, O, O, O], &previous).tools, strings(&["mcp__linear__*", "read"]));
-        // Round trip.
-        let columns = grant.columns(&catalog, &[]);
-        assert_eq!(Grant::from_columns(&catalog, &columns, &grant), grant);
+        let mut grant = Grant::default();
+        let mut denied = Vec::new();
+        grant.move_to(&catalog, &mut denied, &strings(&["shell"]), O);
+        assert_eq!((&grant, &denied), (&Grant::default(), &strings(&["shell"])), "off is denied; the rest stays default");
+        grant.move_to(&catalog, &mut denied, &strings(&["web_search"]), D);
+        assert_eq!(grant, Grant { tools: strings(&["defaults", "web_search"]), loadable: vec![], custom: true });
+        // An MCP server and a tool added later are granted.
+        catalog.push(tool("mcp__pager__send", "mcp:pager", "deferred"));
+        catalog.push(tool("brand_new", "builtin", "default"));
+        assert_eq!(grant.columns(&catalog, &denied), vec![D, O, D, L, L, L, D]);
+        // A server moves as a group; one of its tools can come back alone.
+        let github = strings(&["mcp__github__issues", "mcp__github__prs"]);
+        grant.move_to(&catalog, &mut denied, &github, O);
+        assert_eq!(denied, strings(&["shell", "mcp__github__*"]));
+        grant.move_to(&catalog, &mut denied, &github[..1], L);
+        assert_eq!(denied, strings(&["shell", "mcp__github__prs"]));
+        assert_eq!(grant.columns(&catalog, &denied), vec![D, O, D, L, O, L, D]);
+        // Everything back where it was: plain defaults again.
+        grant.move_to(&catalog, &mut denied, &strings(&["shell"]), D);
+        grant.move_to(&catalog, &mut denied, &strings(&["web_search", "mcp__github__prs"]), L);
+        assert_eq!((grant, denied), (Grant::default(), vec![]));
     }
 
     #[test]
-    fn agents_moving_a_tool_makes_lists_and_use_defaults_clears_them() {
+    fn agents_own_lists_stay_strict() {
         let catalog = catalog();
-        let moved = Grant::default().moved(&catalog, &[], &strings(&["shell"]), Column::Off);
-        assert_eq!(moved, Grant { tools: strings(&["read"]), loadable: strings(&["web_search", "mcp__github__*"]), custom: true });
-        let one = moved.moved(&catalog, &[], &strings(&["mcp__github__prs"]), Column::Default);
-        assert_eq!(one.tools, strings(&["read", "mcp__github__prs"]));
-        assert_eq!(one.loadable, strings(&["web_search", "mcp__github__issues"]));
-        let back = one.moved(&catalog, &[], &strings(&["mcp__github__prs"]), Column::Loadable);
-        assert_eq!(back, moved, "the group comes back whole");
+        use Column::{Default as D, Loadable as L, Off as O};
+        // A pattern naming no listed tool (a server not running) stays.
+        let mut grant = Grant { tools: strings(&["read", "mcp__linear__*"]), loadable: strings(&["mcp__github__*"]), custom: true };
+        let mut denied = Vec::new();
+        assert_eq!(grant.columns(&catalog, &denied), vec![D, O, O, L, L]);
+        grant.move_to(&catalog, &mut denied, &strings(&["mcp__github__prs"]), D);
+        assert_eq!(grant.tools, strings(&["read", "mcp__linear__*", "mcp__github__prs"]));
+        assert_eq!(grant.columns(&catalog, &denied), vec![D, O, O, L, D], "the longer pattern wins");
+        grant.move_to(&catalog, &mut denied, &strings(&["mcp__github__prs"]), L);
+        grant.move_to(&catalog, &mut denied, &strings(&["read"]), O);
+        assert_eq!((grant.tools.clone(), denied.clone()), (strings(&["mcp__linear__*"]), vec![]), "off needs no denial");
+        // `*` (the studio agent): moving a tool leaves the pattern.
+        let mut studio = Grant { tools: strings(&["read"]), loadable: strings(&["*"]), custom: true };
+        studio.move_to(&catalog, &mut denied, &strings(&["shell"]), O);
+        assert_eq!((studio.loadable.clone(), studio.columns(&catalog, &denied)), (strings(&["*"]), vec![D, O, L, L, L]));
 
-        let mut draft = Draft::open(AgentDef { name: "x".into(), ..blank() });
-        draft.move_tools(&catalog, &strings(&["read", "shell", "web_search", "mcp__github__issues", "mcp__github__prs"]), Column::Off);
-        assert!(draft.grant.custom && draft.grant.tools.is_empty());
+        let mut draft = Draft::open(AgentDef { name: "x".into(), tools: strings(&["read"]), ..blank() });
+        draft.move_tools(&catalog, &strings(&["read"]), O);
         assert_eq!(draft.problem(|_| false), Some("Grant a tool, or use defaults"));
         draft.grant = Grant::default();
         assert_eq!(draft.problem(|_| false), None);
-        assert!(!draft.dirty(), "use defaults is where it started");
         assert!(draft.to_save().tools.is_empty() && draft.to_save().loadable.is_empty());
     }
 
