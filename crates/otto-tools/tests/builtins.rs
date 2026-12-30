@@ -80,8 +80,8 @@ async fn discovery_respects_ignore_and_limits() {
     let out = call(&search::Search::default(), json!({"pattern":"hello","case_insensitive":true,"glob":"**/*.rs","max_results":2}), d.path())
         .await
         .joined_text();
-    assert_eq!(out.lines().count(), 2);
-    assert!(out.contains("a.rs:1:hello"));
+    assert!(out.starts_with("a.rs:1:hello\na.rs:2:HELLO\n[stopped at 2 matches"), "{out}");
+    assert_eq!(out.lines().count(), 3);
     assert!(search::Search::default().call(json!({"pattern":"["}), cx(d.path())).await.is_err());
     std::fs::create_dir_all(d.path().join(".git/hooks")).unwrap();
     std::fs::write(d.path().join(".git/hooks/pre-commit"), "TODO hook\n").unwrap();

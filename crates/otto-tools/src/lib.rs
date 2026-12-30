@@ -10,6 +10,7 @@ pub mod jobs;
 pub mod output;
 pub mod policy;
 pub mod registry;
+mod search;
 pub mod spec;
 pub mod studio;
 
