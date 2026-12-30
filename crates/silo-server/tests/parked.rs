@@ -245,3 +245,34 @@ async fn parked_blocks_spawn_reveal_park_and_close() {
     tokio::time::timeout(TIMEOUT, task).await.unwrap().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn programs_in_an_owned_parked_block_do_not_notify_until_it_is_revealed() {
+    use silo_proto::control::Event;
+    let home = home("quiet");
+    let (control, task) = start(&home).await;
+    let (watcher, mut events) = Control::connect(&paths::socket(&home), "parked-watch").await.unwrap();
+    watcher.subscribe().await.unwrap();
+    let shell = SpawnSpec { command: vec!["/bin/sh".into()], cwd: Some("/tmp".into()), size: Some(TermSize::new(80, 24)) };
+    let main: Created = control.call(Method::SessionCreate { name: None, spawn: shell, kind: BlockKind::Terminal, url: None }).await.unwrap();
+    // Notifies at once, and again for each line it reads.
+    let script = "printf '\\033]9;first\\007'; echo ready; while read l; do printf '\\033]9;%s\\007' \"$l\"; done";
+    let parked: Created = control.call(spawn(&main.block_id, &["/bin/sh", "-c", script])).await.unwrap();
+    until(&control, &parked.block_id, |c| c.text.contains("ready")).await;
+    control.call_value(Method::BlockReveal { block_id: parked.block_id.clone(), reveal: Reveal::Split }).await.unwrap();
+    control.call_value(Method::TerminalSend { block_id: parked.block_id.clone(), text: "shown\r".into() }).await.unwrap();
+    let body = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let (_, Event::BlockAttention { body, .. }) = events.recv().await.expect("events") {
+                return body;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(body, "shown", "the first one, while it was hidden, reached nobody");
+    control.call_value(Method::ServerShutdown { force: true }).await.unwrap();
+    drop((control, watcher, events));
+    tokio::time::timeout(TIMEOUT, task).await.unwrap().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+}

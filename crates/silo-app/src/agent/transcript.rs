@@ -1777,6 +1777,17 @@ pub struct Summary {
 /// Longest message a summary carries (notifications show a few lines).
 const SUMMARY_CHARS: usize = 240;
 
+/// `status` with what the turn left behind: a command waiting for `input` needs the user, and one that ended with
+/// commands or sub-agents `running` isn't finished: their results start its next turn.
+#[must_use]
+pub fn with_background(status: AgentStatus, input: bool, running: bool) -> AgentStatus {
+    match status {
+        AgentStatus::Done | AgentStatus::Idle if input => AgentStatus::Blocked { question: false },
+        AgentStatus::Done if running => AgentStatus::Waiting,
+        status => status,
+    }
+}
+
 /// The summary of `status`: the question asked (and its options), the
 /// approval wanted (tool and what it does), the error, or the start of the
 /// last reply.
@@ -1812,7 +1823,7 @@ pub fn status_summary(
         },
         AgentStatus::Done => summary("Finished", last_reply(items)),
         AgentStatus::Error => summary("Stopped with an error", error.map(str::to_owned)),
-        AgentStatus::Idle | AgentStatus::Working => Summary::default(),
+        AgentStatus::Idle | AgentStatus::Working | AgentStatus::Waiting => Summary::default(),
     }
 }
 
@@ -3334,6 +3345,13 @@ mod tests {
         assert_eq!(agent_status(Some(TurnStatus::Error), SessionStatus::Error, false, false), A::Error);
         assert_eq!(agent_status(None, SessionStatus::Busy, false, false), A::Working);
         assert_eq!(agent_status(None, SessionStatus::Idle, false, false), A::Idle);
+        // Not finished while something it started will wake it; one waiting for input needs the user.
+        assert_eq!(with_background(A::Done, false, true), A::Waiting);
+        assert_eq!(with_background(A::Done, true, true), A::Blocked { question: false });
+        assert_eq!(with_background(A::Done, false, false), A::Done);
+        for status in [A::Working, A::Error, A::Blocked { question: true }] {
+            assert_eq!(with_background(status, true, true), status);
+        }
     }
 
     #[test]

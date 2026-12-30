@@ -476,7 +476,10 @@ can't be read (a setuid program like `top`), it is the first word of the command
 
 ## 6. Notifications
 
-- **Server:** broadcasts `block.attention` to every client with view on the block. It never decides.
+- **Server:** broadcasts `block.attention` to every client with view on the block. It never decides, except that a
+  block parked by the block that started it (an agent's command or terminal) raises none and isn't counted until the
+  user reveals it: its programs report to the agent, which speaks for itself. An agent block whose turn ended while
+  its commands or sub-agents run stays `working`; `done` comes with the turn that finishes the work.
 - **Device policy (app, client-side):**
   - Settings › Notifications: on/off, per reason (needs you · done · error · program notifications), and "only
     when the block isn't visible" (default on).

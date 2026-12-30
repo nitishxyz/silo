@@ -62,7 +62,7 @@ pub(crate) fn agents_supported(reach: Reach, features: Option<&[String]>) -> Age
 pub fn report(block_id: String, status: AgentStatus, summary: Summary) -> Method {
     let (state, kind) = match status {
         AgentStatus::Idle => (StatusState::Idle, None),
-        AgentStatus::Working => (StatusState::Working, None),
+        AgentStatus::Working | AgentStatus::Waiting => (StatusState::Working, None),
         AgentStatus::Blocked { question: false } => (StatusState::Blocked, Some(StatusKind::Permission)),
         AgentStatus::Blocked { question: true } => (StatusState::Blocked, Some(StatusKind::Question)),
         AgentStatus::Done => (StatusState::Done, None),
@@ -158,7 +158,7 @@ impl crate::workspace::Workspace {
                 AgentPaneEvent::Status(status, summary) => {
                     this.call_for(&block.clone(), report(block.clone(), *status, summary.clone()));
                     // A finished turn may have changed files: Changes blocks reviewing it list its turns again.
-                    if matches!(status, AgentStatus::Done | AgentStatus::Error)
+                    if matches!(status, AgentStatus::Done | AgentStatus::Waiting | AgentStatus::Error)
                         && let Some(session) = pane.read(cx).session().map(str::to_owned)
                     {
                         this.agent_turn_ended(&session, cx);
@@ -370,6 +370,7 @@ mod tests {
         };
         assert_eq!(kinds(AgentStatus::Idle), (StatusState::Idle, None));
         assert_eq!(kinds(AgentStatus::Working), (StatusState::Working, None));
+        assert_eq!(kinds(AgentStatus::Waiting), (StatusState::Working, None), "no notification until it is finished");
         assert_eq!(kinds(AgentStatus::Blocked { question: false }), (StatusState::Blocked, Some(StatusKind::Permission)));
         assert_eq!(kinds(AgentStatus::Blocked { question: true }), (StatusState::Blocked, Some(StatusKind::Question)));
         assert_eq!(kinds(AgentStatus::Done), (StatusState::Done, None));

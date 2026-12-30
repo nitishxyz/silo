@@ -78,6 +78,8 @@ pub enum AgentStatus {
     Blocked {
         question: bool,
     },
+    /// The turn is over but commands or sub-agents it left running will start the next one: not finished yet.
+    Waiting,
     Done,
     Error,
 }
@@ -1135,6 +1137,12 @@ impl AgentPane {
                     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
                     this.sessions = sessions;
                     this.track_subagents(cx);
+                    // The last sub-agent it waited for may be back.
+                    if let Some(state) = this.state.take() {
+                        let (status, summary) = this.turn_status(&state.mirror);
+                        this.state = Some(state);
+                        this.set_status(status, summary, cx);
+                    }
                     cx.notify();
                 }
             },
@@ -1276,6 +1284,18 @@ impl AgentPane {
         .detach();
     }
 
+    /// What the block reports for `m`, with the rows built from it.
+    fn turn_status(&self, m: &otto_client::SessionMirror) -> (AgentStatus, transcript::Summary) {
+        let status = transcript::agent_status(m.turn.map(|t| t.1), m.info.status, !m.pending_approvals.is_empty(), !m.pending_questions.is_empty());
+        let status = if !self.primed && status == AgentStatus::Done { AgentStatus::Idle } else { status };
+        let jobs = jobs::running(&self.built);
+        let children = self.sessions.iter().any(|s| subagents::child_of(s, &m.info.id) && s.status == otto_proto::SessionStatus::Busy);
+        let status = transcript::with_background(status, jobs.iter().any(|j| j.waiting), !jobs.is_empty() || children);
+        let summary =
+            transcript::status_summary(status, &m.items, &m.pending_approvals, &m.pending_questions, m.last_error.as_ref().map(|e| e.1.as_str()));
+        (status, summary)
+    }
+
     fn set_status(&mut self, status: AgentStatus, summary: transcript::Summary, cx: &mut Context<Self>) {
         if self.status != Some(status) {
             self.status = Some(status);
@@ -1350,14 +1370,7 @@ impl AgentPane {
         if self.optimistic.is_none() && !running && !matches!(self.built.last(), Some(Row::User { .. }) | None) {
             self.sent_at = None;
         }
-        let status = transcript::agent_status(m.turn.map(|t| t.1), m.info.status, !m.pending_approvals.is_empty(), !m.pending_questions.is_empty());
-        // A command waiting for input in its block needs the user once the turn is over.
-        let input = || self.built.iter().any(|r| matches!(r, Row::Group(g) if g.lines.iter().any(|l| l.status == transcript::Status::Input)));
-        let status =
-            if matches!(status, AgentStatus::Done | AgentStatus::Idle) && input() { AgentStatus::Blocked { question: false } } else { status };
-        let status = if !self.primed && status == AgentStatus::Done { AgentStatus::Idle } else { status };
-        let summary =
-            transcript::status_summary(status, &m.items, &m.pending_approvals, &m.pending_questions, m.last_error.as_ref().map(|e| e.1.as_str()));
+        let (status, summary) = self.turn_status(m);
         self.set_status(status, summary, cx);
         self.set_running(running, m.turn_started_at.map(Self::pane_ms));
         self.update.reconcile(&m.info);

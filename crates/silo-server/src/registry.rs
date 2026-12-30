@@ -773,8 +773,14 @@ impl Registry {
     }
 
     /// Status records per state across `session`'s blocks.
+    /// A block parked by the one that started it (an agent's command or terminal): what its programs report is for
+    /// that agent, which reads it and speaks for itself. The user is not notified until they reveal it.
+    fn is_agents(&self, id: &str) -> bool {
+        self.sessions.iter().flat_map(|s| &s.parked).any(|p| p.id == id && p.owner.is_some())
+    }
+
     fn attention_counts(&self, session: &Session) -> AttentionCounts {
-        let statuses: Vec<BlockStatus> = session.blocks().iter().filter_map(|b| self.block_status(b)).collect();
+        let statuses: Vec<BlockStatus> = session.blocks().iter().filter(|b| !self.is_agents(b)).filter_map(|b| self.block_status(b)).collect();
         crate::status::counts(statuses.iter().flat_map(|s| &s.records))
     }
 
@@ -1734,6 +1740,9 @@ impl Registry {
             Note::Bell(id) => self.emit(Event::BlockBell { block_id: id }),
             Note::Status(id) => self.status_changed(&id),
             Note::Attention { block_id, reason, title, body, at } => {
+                if self.is_agents(&block_id) {
+                    return;
+                }
                 let Some(session_id) = self.block_session(&block_id) else { return };
                 let session_name = self.session(&session_id).map(|s| s.name.clone()).unwrap_or_default();
                 let block_title = self.block_info(&block_id).map(|i| untrusted(&i.title, MAX_TITLE)).unwrap_or_default();
