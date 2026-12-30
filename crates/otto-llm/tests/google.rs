@@ -161,3 +161,20 @@ fn request_shaping() {
     req.tools.push(tool("patch", ToolKind::Custom { format: None }));
     assert_eq!(convert::request(&req).unwrap_err().class, ErrorClass::InvalidRequest);
 }
+
+#[test]
+fn empty_text_is_not_sent() {
+    let result = |content| Item::new("t", Role::Tool, vec![Part::ToolResult { call_id: "c".into(), content, is_error: false }]);
+    let empty = || ResultPart::Text { text: String::new() };
+    let items = [
+        Item::new("u", Role::User, vec![Part::text(""), Part::text("hi")]),
+        result(vec![empty()]),
+        result(vec![]),
+        result(vec![empty(), ResultPart::Text { text: "out".into() }]),
+    ];
+    let steps = convert::steps(&items).unwrap();
+    assert_eq!(steps[0]["content"], json!([{"type":"text","text":"hi"}]));
+    let results: Vec<_> = steps[1..].iter().map(|s| s["result"].clone()).collect();
+    let none = json!([{"type":"text","text":"(no output)"}]);
+    assert_eq!(results, [none.clone(), none, json!([{"type":"text","text":"out"}])]);
+}

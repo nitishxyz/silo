@@ -65,6 +65,8 @@ pub fn steps(items: &[crate::Item]) -> Result<Vec<Value>, LlmError> {
         for part in &item.parts {
             let own = |o: &Option<crate::Opaque>| o.as_ref().filter(|o| o.matches_provider(PROVIDER)).map(|o| o.data.clone());
             match part {
+                // Google takes empty text for a missing file and refuses the request.
+                Part::Text { text, .. } if text.is_empty() => {}
                 Part::Text { text, .. } => content.push(json!({"type":"text","text":text})),
                 Part::System { text } => content.push(json!({"type":"text","text":format!("<system-reminder>\n{text}\n</system-reminder>")})),
                 Part::ToolsChanged { added, removed } => {
@@ -97,13 +99,17 @@ pub fn steps(items: &[crate::Item]) -> Result<Vec<Value>, LlmError> {
                 },
                 Part::ToolResult { call_id, content: result, is_error } => {
                     flush(&mut content, &mut steps, text_kind);
-                    let result = result
+                    let mut result = result
                         .iter()
+                        .filter(|p| !matches!(p, ResultPart::Text { text } if text.is_empty()))
                         .map(|p| match p {
                             ResultPart::Text { text } => Ok(json!({"type":"text","text":text})),
                             ResultPart::Image(m) | ResultPart::Document(m) => media(m),
                         })
                         .collect::<Result<Vec<_>, _>>()?;
+                    if result.is_empty() {
+                        result.push(json!({"type":"text","text":"(no output)"}));
+                    }
                     let mut step = json!({"type":"function_result","call_id":call_id,"result":result});
                     if let Some(name) = names.get(call_id.as_str()) {
                         step["name"] = json!(name);
