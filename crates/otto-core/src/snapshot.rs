@@ -84,6 +84,21 @@ pub(crate) async fn snapshot(repo: &Repo) -> Option<String> {
     }
 }
 
+/// Work trees as checks see them (`shell`'s `check`).
+pub(crate) struct WorkTrees;
+#[async_trait::async_trait]
+impl otto_tools::checks::Trees for WorkTrees {
+    async fn tree(&self, cwd: &Path) -> Option<(PathBuf, String)> {
+        let repo = repo(cwd).await?;
+        // A submodule's own changes are not in the tree.
+        if repo.top.join(".gitmodules").exists() {
+            return None;
+        }
+        let tree = snapshot(&repo).await?;
+        Some((repo.top, tree))
+    }
+}
+
 async fn try_snapshot(repo: &Repo) -> Result<Option<String>, String> {
     let untracked = untracked_size(&repo.top).await?;
     if untracked > MAX_UNTRACKED {

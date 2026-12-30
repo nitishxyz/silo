@@ -1851,3 +1851,43 @@ async fn delegate_gives_a_child_its_own_worktree() {
         r.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_check_that_passed_in_a_worktree_is_reused_on_the_same_files() {
+    let (dir, repo, r, s, _) = in_repo(vec![]).await;
+    r.shutdown().await.unwrap();
+    drop(s);
+    let other = dir.path().join("other");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    let log = dir.path().join("log");
+    let command = format!("echo ran >> {}", log.display());
+    let check = |cwd: &std::path::Path| vec![call("c", "shell", serde_json::json!({"command":command,"cwd":cwd.to_str().unwrap(),"check":"full"}))];
+    let scripts = vec![check(&other), text("1"), check(&repo), text("2"), check(&repo), text("3")];
+    let model = ScriptedModel::new(scripts);
+    let r = Runtime::new(RuntimeConfig {
+        store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+        models: Arc::new(Resolver(model)),
+        state_dir: dir.path().join("state"),
+        user_config_dir: dir.path().join("user"),
+    })
+    .await
+    .unwrap();
+    let project = r.open_project(&repo).await.unwrap();
+    let runs = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    // Each its own session, as a worker and its parent are.
+    for (i, wanted) in [1, 1, 2].into_iter().enumerate() {
+        if i == 2 {
+            std::fs::write(repo.join("sub/new.txt"), "an untracked file counts").unwrap();
+        }
+        let s = r.create_session(CreateSession { project_id: project.id.clone(), cwd: repo.clone(), ..Default::default() }).await.unwrap();
+        r.set_approval_mode(&s.id, otto_proto::ApprovalMode::Auto).await.unwrap();
+        let (_, mut live) = r.subscribe(&s.id, 0).await.unwrap();
+        prompt(&s).await;
+        finish(&mut live).await;
+        assert_eq!(runs(), wanted, "session {i}: {:?}", s.view().await.unwrap().items);
+        // A pass is remembered just after its call returns.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    r.shutdown().await.unwrap();
+}

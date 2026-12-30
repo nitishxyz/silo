@@ -75,7 +75,7 @@ impl Mailbox for Mail {
 
 fn setup(script: Vec<Finished>) -> (Shell, Arc<Fake>, Arc<Mail>, ToolCx, tempfile::TempDir) {
     let fake = Arc::new(Fake { script: Mutex::new(script.into()), ..Fake::default() });
-    let shell = Shell::with(Host { jobs: Arc::new(Jobs::default()), terminals: Some(Arc::new(FakeTerminals(fake.clone()))) });
+    let shell = Shell::with(Host { jobs: Arc::new(Jobs::default()), terminals: Some(Arc::new(FakeTerminals(fake.clone()))), ..Host::default() });
     let dir = tempfile::tempdir().unwrap();
     let mail = Arc::new(Mail::default());
     let mut cx = ToolCx::new("t", dir.path());
@@ -162,7 +162,7 @@ async fn a_detached_terminal_command_runs_on_as_a_job() {
         ..Fake::default()
     });
     let jobs = Arc::new(Jobs::default());
-    let shell = Shell::with(Host { jobs: jobs.clone(), terminals: Some(Arc::new(FakeTerminals(fake.clone()))) });
+    let shell = Shell::with(Host { jobs: jobs.clone(), terminals: Some(Arc::new(FakeTerminals(fake.clone()))), ..Host::default() });
     let (_, _, mail, cx, _dir) = setup(vec![]);
     assert!(!jobs.detach("ses", "t"), "nothing runs yet");
     let call = shell.call(json!({"command":"gh run watch"}), cx);
@@ -226,7 +226,7 @@ async fn a_job_whose_block_lives_on_is_resumed_after_a_restart() {
     // A new process: the same host (its block runs on), new jobs.
     let fake = Arc::new(Fake { script: Mutex::new(vec![Finished::Exited { code: Some(0), text: "ok".into() }].into()), ..Fake::default() });
     let jobs = Arc::new(Jobs::default());
-    let host = Host { jobs: jobs.clone(), terminals: Some(Arc::new(FakeTerminals(fake.clone()))) };
+    let host = Host { jobs: jobs.clone(), terminals: Some(Arc::new(FakeTerminals(fake.clone()))), ..Host::default() };
     let job = |block: &str, host: &str| otto_tools::builtin::shell::Resumed {
         job_id: "job-1".into(),
         command: "cargo build".into(),
@@ -288,4 +288,77 @@ async fn a_finished_command_does_not_wait_for_what_it_left_running() {
     // All of a fast, large output still arrives.
     let out = Shell::default().call(json!({"command":"seq 1 200000 | tail -c 20; exit 0"}), cx).await.unwrap();
     assert!(out.joined_text().ends_with("200000\n"));
+}
+
+/// The work tree is `top`; its content is the file `content`, as `cwd`'s tree.
+struct FakeTrees(std::path::PathBuf);
+#[async_trait::async_trait]
+impl otto_tools::checks::Trees for FakeTrees {
+    async fn tree(&self, _: &Path) -> Option<(std::path::PathBuf, String)> {
+        Some((self.0.clone(), std::fs::read_to_string(self.0.join("content")).ok()?))
+    }
+}
+/// `check` until it is reused (a pass is remembered just after its call returns).
+async fn reused(shell: &Shell, check: &serde_json::Value, cx: &ToolCx) -> bool {
+    for _ in 0..50 {
+        let out = shell.call(check.clone(), cx.clone()).await.unwrap();
+        if out.metadata["reused"] == true {
+            assert!(!out.is_error && out.joined_text().starts_with("Passed ") && out.joined_text().contains("ran"), "{}", out.joined_text());
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_check_that_passed_on_the_same_files_is_not_run_again() {
+    let (_, _, _, cx, dir) = setup(vec![]);
+    let top = std::fs::canonicalize(dir.path()).unwrap();
+    let write = |text: &str| std::fs::write(top.join("content"), text).unwrap();
+    write("one");
+    let checks = Arc::new(otto_tools::checks::Checks::new(Some(Arc::new(FakeTrees(top.clone())))));
+    let shell = Shell::with(Host { checks, ..Host::default() });
+    let runs = || std::fs::read_to_string(top.join("runs")).unwrap_or_default().lines().count();
+    let check = json!({"command":"echo x >> runs; echo ran","check":"targeted"});
+    assert!(reused(&shell, &check, &cx).await);
+    let ran = runs();
+    assert!(shell.call(check.clone(), cx.clone()).await.unwrap().metadata["reused"] == true && runs() == ran);
+    // Without `check`, with `rerun`, or on other files it runs.
+    shell.call(json!({"command":"echo x >> runs; echo ran"}), cx.clone()).await.unwrap();
+    shell.call(json!({"command":"echo x >> runs; echo ran","check":"targeted","rerun":true}), cx.clone()).await.unwrap();
+    write("two");
+    assert!(shell.call(check.clone(), cx.clone()).await.unwrap().metadata["reused"].is_null());
+    assert_eq!(runs(), ran + 3);
+    // Neither a failure nor a pass whose files changed meanwhile counts.
+    for command in ["echo ran; exit 1", "echo ran; date +%N%s >> content; echo $$ >> content"] {
+        assert!(!reused(&shell, &json!({"command":command,"check":"full"}), &cx).await, "{command}");
+    }
+    assert!(shell.call(json!({"command":"true","check":"some"}), cx).await.is_err());
+}
+
+#[tokio::test]
+async fn full_checks_wait_their_turn_and_targeted_ones_do_not() {
+    let (_, _, mail, cx, dir) = setup(vec![]);
+    let shell = Shell::with(Host::default()).background_after(Duration::from_millis(50));
+    let full = |name: &str| json!({"command":format!("until [ -e go ]; do sleep 0.02; done; echo {name} ran"),"check":"full"});
+    for name in ["a", "b"] {
+        let out = shell.call(full(name), cx.clone()).await.unwrap();
+        assert!(out.metadata["queued"].is_null() && out.metadata["background"] == true);
+    }
+    let out = shell.call(json!({"command":"echo c ran","check":"full"}), cx.clone()).await.unwrap();
+    assert!(out.metadata["queued"] == true && out.joined_text().starts_with("Queued job-"), "{}", out.joined_text());
+    assert_eq!(shell.call(json!({"command":"echo d","check":"targeted"}), cx.clone()).await.unwrap().joined_text(), "d\n");
+    assert!(mail.0.lock().unwrap().is_empty(), "c waits");
+    std::fs::write(dir.path().join("go"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while mail.0.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(mail.0.lock().unwrap().iter().any(|m| m.contains("exited with code 0.\nc ran")));
+    // The slots are free again.
+    assert_eq!(shell.call(json!({"command":"echo e","check":"full"}), cx).await.unwrap().joined_text(), "e\n");
 }

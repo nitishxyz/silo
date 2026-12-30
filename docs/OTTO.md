@@ -834,6 +834,20 @@ inside `shell` calls: waiting for long commands and for ones that never ended. S
 - **zsh** runs with `nonomatch`: a glob without matches is passed on, as in sh, instead of dropping the command.
 - A finished job makes room in a full table of 64.
 
+**Checks (built 2026-12-30).** Sessions spent 256 hours in commands with tests, most of it waiting for each other or
+repeating what a sub-agent had just checked. `shell` takes `check: "targeted" | "full"` for tests, typechecks and
+lints (`otto-tools/src/checks.rs`):
+- **Queue.** Full checks run two at a time over all sessions, first come first served; the others become a job at once
+  (`Queued <job_id>`, metadata `queued`) and start when a slot is free. Targeted ones never wait. A full check in the
+  background without its own timeout is stopped after an hour, so it can't keep its slot.
+- **Reuse.** A check that exited with 0 is remembered for 6 hours by its command, its folder in the work tree and the
+  tree of all files that aren't ignored (`snapshot::WorkTrees`), also from another worktree with the same content. The
+  same check then returns that result (`reused`) unless `rerun: true`. Nothing is remembered when files changed while
+  it ran, outside git, or with submodules. Ignored files (`node_modules`, `.env`) and services are not part of it.
+  Kept in memory only.
+- **The prompt** asks for targeted checks while working and the whole suite once, by whoever integrates; workers report
+  the checks they ran, and tasks carry what the parent already knows.
+
 ### 6.3 Web: rendered fetch and search (decided 2026-10-23, built)
 
 Plain HTTP `web_fetch` fails on bot protection, JavaScript-built pages and consent walls. Decisions:

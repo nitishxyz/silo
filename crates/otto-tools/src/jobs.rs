@@ -98,6 +98,10 @@ impl JobState {
             progress: Latest::default(),
         }
     }
+    /// The terminal block it runs in, known once it starts (a queued check).
+    pub(crate) fn set_block(&mut self, block: &str) {
+        self.block = Some(block.to_owned());
+    }
     /// Its latest progress message.
     pub(crate) fn progress(&self) -> Option<String> {
         self.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()

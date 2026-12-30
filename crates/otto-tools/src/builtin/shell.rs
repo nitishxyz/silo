@@ -1,4 +1,5 @@
 use super::*;
+use crate::checks::{Check, Checks, Kind};
 use crate::jobs::{Detachable, JobKind, JobState, Jobs, Report, Slot, finish};
 use crate::{OutputPart, Tool, ToolErrorKind, ToolOutput, output::Capture};
 use std::{
@@ -100,6 +101,7 @@ fn options(shell: &str, login: bool) -> &'static [&'static str] {
 pub struct Host {
     pub jobs: Arc<Jobs>,
     pub terminals: Option<Arc<dyn Terminals>>,
+    pub checks: Arc<Checks>,
 }
 pub struct Shell {
     spec: ToolSpec,
@@ -117,13 +119,13 @@ impl Default for Shell {
 }
 impl Shell {
     pub fn new(jobs: Arc<Jobs>) -> Self {
-        Self::with(Host { jobs, terminals: None })
+        Self::with(Host { jobs, ..Host::default() })
     }
     pub fn with(host: Host) -> Self {
         let spec = spec(
             "shell",
-            "Run a command through $SHELL with the environment of the user's own terminal (their PATH; fallback /bin/sh -c) and return its exit code and output. For running programs: git, builds, tests, scripts. Not for working on files: read with read, look for text or files with search and glob, change files with the edit tools (they take absolute paths too, so also in another checkout or worktree) rather than sed -i, heredocs or python scripts; a script is right only for a mechanical change across many files. It starts in the working directory (or cwd): use paths relative to it and don't cd into it; to run elsewhere, pass cwd. Stdin is closed; interactive:true gives it a terminal's when it must ask on stdin (a y/N question): it then returns waiting_for_input with the screen and a job_id; answer with terminal_send to its block_id or let the user type. sudo and ssh passwords work without it. A command still running after 30 s moves to the background by itself: the call returns `Started <job_id>` and the result arrives as a message when it exits, starting a turn if you are idle. Use background:true to skip that wait when you know it takes long: test suites, builds, installs, deploys, and waiting for something (`gh run watch`, a loop polling until a server answers). Meanwhile do other work, or end your turn when nothing else is left; never wait for it with sleep, a polling loop or job, and don't run it again. The user can also detach a command. timeout_ms kills it after that long, in the background too (default: 30 minutes once moved to the background, none with background:true). What a command leaves running when it exits is stopped: no nohup or &. Use terminal_open for what never exits on its own (dev servers, file watchers) or what you drive interactively. Long output keeps its head and tail; the full text goes to a file.",
-            json!({"command":{"type":"string"},"cwd":{"type":"string","description":"Relative to the working directory; default: the working directory"},"timeout_ms":{"type":"integer","minimum":1},"background":{"type":"boolean"},"interactive":{"type":"boolean","description":"Keep stdin open, for a command that asks on it"}}),
+            "Run a command through $SHELL with the environment of the user's own terminal (their PATH; fallback /bin/sh -c) and return its exit code and output. For running programs: git, builds, tests, scripts. Not for working on files: read with read, look for text or files with search and glob, change files with the edit tools (they take absolute paths too, so also in another checkout or worktree) rather than sed -i, heredocs or python scripts; a script is right only for a mechanical change across many files. It starts in the working directory (or cwd): use paths relative to it and don't cd into it; to run elsewhere, pass cwd. Stdin is closed; interactive:true gives it a terminal's when it must ask on stdin (a y/N question): it then returns waiting_for_input with the screen and a job_id; answer with terminal_send to its block_id or let the user type. sudo and ssh passwords work without it. A command still running after 30 s moves to the background by itself: the call returns `Started <job_id>` and the result arrives as a message when it exits, starting a turn if you are idle. Use background:true to skip that wait when you know it takes long: test suites, builds, installs, deploys, and waiting for something (`gh run watch`, a loop polling until a server answers). Meanwhile do other work, or end your turn when nothing else is left; never wait for it with sleep, a polling loop or job, and don't run it again. The user can also detach a command. timeout_ms kills it after that long, in the background too (default: 30 minutes once moved to the background, none with background:true). What a command leaves running when it exits is stopped: no nohup or &. For tests, typechecks and lints set check: targeted for what covers your change (a file, a filter, one package), full for a whole suite; full ones wait their turn (two run at once on this machine), and one that already passed on exactly the same files, in any session, returns that result instead of running (rerun:true runs it). Not for commands whose effects or built files you need. Use terminal_open for what never exits on its own (dev servers, file watchers) or what you drive interactively. Long output keeps its head and tail; the full text goes to a file.",
+            json!({"command":{"type":"string"},"cwd":{"type":"string","description":"Relative to the working directory; default: the working directory"},"timeout_ms":{"type":"integer","minimum":1},"background":{"type":"boolean"},"interactive":{"type":"boolean","description":"Keep stdin open, for a command that asks on it"},"check":{"type":"string","enum":["targeted","full"],"description":"It is a check: only whether it passes matters"},"rerun":{"type":"boolean","description":"Run a check again though it passed on the same files"}}),
             &["command"],
             Effects::PROCESS,
         );
@@ -191,30 +193,39 @@ impl Tool for Shell {
     async fn call(&self, input: Value, cx: ToolCx) -> Result<ToolOutput, ToolError> {
         crate::policy::validate_prepared(&input, &cx)?;
         let command = string(&input, "command")?.to_owned();
-        let interactive = input.get("interactive").and_then(Value::as_bool).unwrap_or(false);
-        let terminal = match &self.host.terminals {
-            Some(terminals) if interactive || !quick(&command) => {
-                let cwd = crate::policy::resolve_path(&cx.cwd, &cx.project_root, input.get("cwd").and_then(Value::as_str).unwrap_or("."))?.path;
-                let user = super::shell_env::user_env().await;
-                let env: Vec<(&str, &str)> = user.iter().flat_map(|u| u.iter().map(|(k, v)| (k.as_str(), v.as_str()))).chain(ENV).collect();
-                let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-                terminals.start(&command, &argv(&shell, user.is_none(), &command, interactive), &cwd, &env, &cx).await?
+        let mut check = None;
+        if let Some(kind) = Kind::of(&input)? {
+            let slot = if kind == Kind::Full { self.host.checks.slot() } else { None };
+            let queued = kind == Kind::Full && slot.is_none();
+            let mut begun = self.host.begin(&input, &command, &cx).await?;
+            if let Some(output) = begun.reused().filter(|_| !rerun(&input)) {
+                return Ok(output);
             }
-            _ => None,
-        };
+            begun.slot = slot;
+            if queued && cx.mailbox.is_some() {
+                return self.queue(input, command, cx).await;
+            }
+            if queued {
+                begun.slot = Some(self.host.checks.wait().await?);
+            }
+            check = Some(begun);
+        }
+        let full = check.as_ref().is_some_and(|c| c.slot.is_some());
+        let terminal = self.host.terminal(&input, &command, &cx, &mut check).await?;
         // Clients show the block (`block:<id>`) while the call runs.
         if let Some(terminal) = &terminal {
             cx.progress(Some(format!("block:{}", terminal.id())), None);
         }
         if input.get("background").and_then(Value::as_bool).unwrap_or(false) {
-            let explicit = input.get("timeout_ms").and_then(Value::as_u64).map(Duration::from_millis);
+            // A full check gives its slot back some time.
+            let explicit = input.get("timeout_ms").and_then(Value::as_u64).map(Duration::from_millis).or(full.then_some(CHECK_TIMEOUT));
             let block = terminal.as_ref().map(|t| t.id().to_owned());
             let host = terminal.as_ref().map_or(String::new(), |t| t.host().to_owned());
             let id = self
                 .spawn_job(command, cx.clone(), terminal.clone(), move |cx, state| async move {
                     match terminal {
                         Some(terminal) => watch(terminal.as_ref(), &cx, explicit, true).await,
-                        None => run(input, cx, Some(state), Opts { timeout: explicit, ..Opts::default() }).await,
+                        None => run(input, cx, Some(state), Opts { timeout: explicit, check, ..Opts::default() }).await,
                     }
                 })
                 .await?;
@@ -230,7 +241,7 @@ impl Tool for Shell {
         }
         // Until it returns, the user can detach it (`Jobs::detach`): it runs on as a job.
         let detach = Detachable::new(&self.host.jobs, &cx);
-        let Some(terminal) = terminal else { return self.foreground(input, command, cx, detach).await };
+        let Some(terminal) = terminal else { return self.foreground(input, command, cx, detach, check).await };
         let explicit = input.get("timeout_ms").and_then(Value::as_u64).map(Duration::from_millis);
         let timeout = explicit.unwrap_or(DEFAULT_TIMEOUT);
         let started = Instant::now();
@@ -276,6 +287,39 @@ impl Tool for Shell {
     }
 }
 impl Shell {
+    /// A full check while the slots are taken: a job that waits for one, then runs it.
+    async fn queue(&self, input: Value, command: String, cx: ToolCx) -> Result<ToolOutput, ToolError> {
+        let (host, text) = (self.host.clone(), command.clone());
+        let id = self
+            .spawn_job(command, cx, None, move |cx, state| async move {
+                cx.progress(Some("Waiting for other full checks".into()), None);
+                let slot = tokio::select! {
+                    () = cx.cancel.cancelled() => return Ok(mark(ToolOutput::text(""), json!(ToolErrorKind::Cancelled))),
+                    slot = host.checks.wait() => slot?,
+                };
+                // The files as they are now; another session may have run it on them meanwhile.
+                let mut check = host.begin(&input, &text, &cx).await?;
+                if let Some(output) = check.reused().filter(|_| !rerun(&input)) {
+                    return Ok(output);
+                }
+                check.slot = Some(slot);
+                cx.progress(Some("Running".into()), None);
+                let mut check = Some(check);
+                let timeout = Some(input.get("timeout_ms").and_then(Value::as_u64).map_or(CHECK_TIMEOUT, Duration::from_millis));
+                match host.terminal(&input, &text, &cx, &mut check).await? {
+                    Some(terminal) => {
+                        state.lock().await.set_block(terminal.id());
+                        watch(terminal.as_ref(), &cx, timeout, true).await
+                    }
+                    None => run(input, cx, Some(state), Opts { timeout, check, ..Opts::default() }).await,
+                }
+            })
+            .await?;
+        let text = format!(
+            "Queued {id}: other full checks are running, so it waits its turn. Its result arrives as a message when it exits; don't wait for it or run it again. Do other work, or end your turn if nothing else is left."
+        );
+        Ok(ToolOutput::text(text).with_metadata(json!({"job_id": id, "background": true, "queued": true})))
+    }
     /// Register a job running `work`, whose result is delivered to the
     /// calling session when it ends.
     async fn spawn_job<F, Fut>(&self, command: String, cx: ToolCx, terminal: Option<Arc<dyn Terminal>>, work: F) -> Result<String, ToolError>
@@ -306,7 +350,67 @@ pub struct Resumed {
     /// Report a prompt once (it was not `waiting_for_input` already).
     pub prompt: bool,
 }
+fn rerun(input: &Value) -> bool {
+    input.get("rerun").and_then(Value::as_bool).unwrap_or(false)
+}
+/// Where the command of `input` runs.
+fn place(input: &Value, cx: &ToolCx) -> Result<std::path::PathBuf, ToolError> {
+    Ok(crate::policy::resolve_path(&cx.cwd, &cx.project_root, input.get("cwd").and_then(Value::as_str).unwrap_or("."))?.path)
+}
+/// A check in a terminal: it gives back its slot, and a pass is remembered, as soon as it exits.
+struct Checked {
+    terminal: Arc<dyn Terminal>,
+    check: std::sync::Mutex<Option<Check>>,
+}
+impl Checked {
+    fn take(&self) -> Option<Check> {
+        self.check.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
+#[async_trait::async_trait]
+impl Terminal for Checked {
+    fn id(&self) -> &str {
+        self.terminal.id()
+    }
+    fn host(&self) -> &str {
+        self.terminal.host()
+    }
+    async fn wait(&self, prompt: bool, screen: &mut (dyn for<'s> FnMut(&'s str) + Send)) -> Result<Finished, ToolError> {
+        let finished = self.terminal.wait(prompt, screen).await;
+        if let Ok(Finished::Exited { code: Some(0), text }) = &finished {
+            if let Some(check) = self.take() {
+                check.passed(text);
+            }
+        } else if !matches!(finished, Ok(Finished::Waiting { .. })) {
+            self.take();
+        }
+        finished
+    }
+    async fn stop(&self) -> Result<String, ToolError> {
+        let text = self.terminal.stop().await;
+        self.take();
+        text
+    }
+}
 impl Host {
+    /// `command` as a check on the files as they are now.
+    async fn begin(&self, input: &Value, command: &str, cx: &ToolCx) -> Result<Check, ToolError> {
+        Ok(self.checks.begin(command, &place(input, cx)?).await)
+    }
+    /// Start `command` in the terminal host, which then holds `check`; `None`: pipes run it.
+    async fn terminal(&self, input: &Value, command: &str, cx: &ToolCx, check: &mut Option<Check>) -> Result<Option<Arc<dyn Terminal>>, ToolError> {
+        let interactive = input.get("interactive").and_then(Value::as_bool).unwrap_or(false);
+        let Some(terminals) = self.terminals.as_ref().filter(|_| interactive || !quick(command)) else { return Ok(None) };
+        let cwd = place(input, cx)?;
+        let user = super::shell_env::user_env().await;
+        let env: Vec<(&str, &str)> = user.iter().flat_map(|u| u.iter().map(|(k, v)| (k.as_str(), v.as_str()))).chain(ENV).collect();
+        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+        let terminal = terminals.start(command, &argv(&shell, user.is_none(), command, interactive), &cwd, &env, cx).await?;
+        Ok(terminal.map(|terminal| match check.take() {
+            Some(check) => Arc::new(Checked { terminal, check: std::sync::Mutex::new(Some(check)) }) as Arc<dyn Terminal>,
+            None => terminal,
+        }))
+    }
     /// Watch `job` again when its block is still there ([`Terminals::attach`]): it is listed again and reports
     /// through `cx`'s mailbox as usual. `false` when its block is gone or no terminal host runs here.
     pub async fn resume(&self, job: Resumed, cx: ToolCx) -> Result<bool, ToolError> {
@@ -348,7 +452,7 @@ impl Shell {
     /// detaching it leaves it running: the call then returns and the task
     /// reports as a job. Until then a cancelled turn, the timeout, or the call
     /// being dropped stops it.
-    async fn foreground(&self, input: Value, command: String, cx: ToolCx, detach: Detachable) -> Result<ToolOutput, ToolError> {
+    async fn foreground(&self, input: Value, command: String, cx: ToolCx, detach: Detachable, check: Option<Check>) -> Result<ToolOutput, ToolError> {
         let explicit = input.get("timeout_ms").and_then(Value::as_u64).map(Duration::from_millis);
         let stop = CancellationToken::new();
         let expired = CancellationToken::new();
@@ -359,7 +463,7 @@ impl Shell {
         let slot: Arc<std::sync::Mutex<Slot>> = Arc::new(std::sync::Mutex::new(Slot { job: None, tx: Some(tx) }));
         let mut run_cx = cx.clone();
         run_cx.cancel = stop.clone();
-        let opts = Opts { timeout: explicit, expired: Some(expired.clone()), quiet: Some(quiet.clone()) };
+        let opts = Opts { timeout: explicit, expired: Some(expired.clone()), quiet: Some(quiet.clone()), check };
         let (task_slot, task_state, registry, mailbox) = (slot.clone(), state.clone(), Arc::downgrade(&self.host.jobs), cx.mailbox.clone());
         let task_command = command.clone();
         tokio::spawn(async move {
@@ -452,6 +556,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const BACKGROUND_AFTER: Duration = Duration::from_secs(30);
 /// One that moved by itself, without its own timeout, is stopped after this: nobody chose to leave it running.
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// A full check in the background, without its own timeout, is stopped after this.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// What a call returns when its command moved to the background, `by_user` or by itself.
 fn detached(id: &str, block: Option<&str>, by_user: bool) -> ToolOutput {
     let place = block.map(|b| format!(" in block {b}")).unwrap_or_default();
@@ -679,6 +785,8 @@ struct Opts {
     expired: Option<CancellationToken>,
     /// No more progress once set (the call was detached and has returned).
     quiet: Option<Arc<AtomicBool>>,
+    /// It is a check: a pass is remembered.
+    check: Option<Check>,
 }
 async fn run(input: Value, cx: ToolCx, job: Option<Arc<Mutex<JobState>>>, opts: Opts) -> Result<ToolOutput, ToolError> {
     crate::policy::validate_prepared(&input, &cx)?;
@@ -781,6 +889,9 @@ async fn run(input: Value, cx: ToolCx, job: Option<Arc<Mutex<JobState>>>, opts: 
             result.content.push(OutputPart::Text {
                 text: "[it left a program running, which was stopped; run that with background:true or terminal_open]".into(),
             });
+        }
+        if let Some(check) = opts.check.filter(|_| status.success()) {
+            check.passed(&result.joined_text());
         }
         result.is_error.then(|| status.code().map_or_else(|| "[killed by signal]".into(), |c| format!("[exit code {c}]")))
     };

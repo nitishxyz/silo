@@ -180,7 +180,10 @@ impl Runtime {
             defaults: Mutex::new(SessionDefaults::default()),
             extra: Mutex::new(Vec::new()),
             sources: Mutex::new(Vec::new()),
-            shell: Mutex::new(otto_tools::builtin::shell::Host::default()),
+            shell: Mutex::new(otto_tools::builtin::shell::Host {
+                checks: Arc::new(otto_tools::checks::Checks::new(Some(Arc::new(crate::snapshot::WorkTrees)))),
+                ..Default::default()
+            }),
             renderer: Mutex::new(None),
             mention_models: Mutex::new(None),
             closing: std::sync::atomic::AtomicBool::new(false),

@@ -3,6 +3,7 @@
 
 pub mod attachments;
 pub mod builtin;
+pub mod checks;
 pub mod complete;
 pub mod html;
 pub mod images;
