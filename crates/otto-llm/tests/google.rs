@@ -142,8 +142,9 @@ fn request_shaping() {
     let body = convert::request(&req).unwrap();
     assert_eq!(body["tools"][0], json!({"type":"function","name":"read","description":"d","parameters":{"type":"object"}}));
     assert_eq!(body["tools"][1], json!({"type":"google_search"}));
-    assert_eq!(body["tool_choice"], json!({"allowed_tools":{"mode":"any","tools":["read"]}}));
-    assert_eq!(body["generation_config"], json!({"max_output_tokens":2048,"thinking_level":"high","thinking_summaries":"auto"}));
+    assert!(body["tool_choice"].is_null());
+    let choice = json!({"allowed_tools":{"mode":"any","tools":["read"]}});
+    assert_eq!(body["generation_config"], json!({"tool_choice":choice,"max_output_tokens":2048,"thinking_level":"high","thinking_summaries":"auto"}));
     assert_eq!(body["response_format"]["mime_type"], "application/json");
     assert!(body["input"][1]["content"][0]["text"].as_str().unwrap().contains("now plan"));
     // Foreign reasoning never reaches Gemini.

@@ -147,16 +147,17 @@ pub fn request(req: &Request) -> Result<Value, LlmError> {
     if !req.system.is_empty() {
         body["system_instruction"] = json!(req.system.join("\n\n"));
     }
+    let mut config = json!({});
     if !tools.is_empty() {
         body["tools"] = json!(tools);
-        body["tool_choice"] = match &req.tool_choice {
+        // Part of the generation config: at the top level Google refuses the request.
+        config["tool_choice"] = match &req.tool_choice {
             ToolChoice::Auto => json!("auto"),
             ToolChoice::None => json!("none"),
             ToolChoice::Required => json!("any"),
             ToolChoice::Tool(name) => json!({"allowed_tools":{"mode":"any","tools":[name]}}),
         };
     }
-    let mut config = json!({});
     if let Some(n) = req.max_output {
         config["max_output_tokens"] = json!(n);
     }
