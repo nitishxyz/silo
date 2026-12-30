@@ -801,7 +801,7 @@ mod tests {
         for i in 0..MAX_JOBS {
             jobs.jobs.lock().await.insert(
                 format!("retained-{i}"),
-                Arc::new(Mutex::new({ JobState::new(CancellationToken::new(), "true", JobKind::Shell, &ToolCx::new("c", "."), None) })),
+                Arc::new(Mutex::new(JobState::new(CancellationToken::new(), "true", JobKind::Shell, &ToolCx::new("c", "."), None))),
             );
         }
         let dir = tempfile::tempdir().unwrap();

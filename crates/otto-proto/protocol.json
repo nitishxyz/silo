@@ -1297,6 +1297,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "cache_write_1h": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "input": {
             "format": "uint64",
             "minimum": 0,
@@ -23931,6 +23937,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "cache_write_1h": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "input": {
                 "format": "uint64",
                 "minimum": 0,
@@ -24657,6 +24669,12 @@
                 "type": "integer"
               },
               "cache_write": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cache_write_1h": {
                 "default": 0,
                 "format": "uint64",
                 "minimum": 0,
@@ -25901,6 +25919,12 @@
                 "type": "integer"
               },
               "cache_write": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cache_write_1h": {
                 "default": 0,
                 "format": "uint64",
                 "minimum": 0,
@@ -29477,6 +29501,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "cache_write_1h": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "input": {
                 "format": "uint64",
                 "minimum": 0,
@@ -31413,6 +31443,12 @@
                 "type": "integer"
               },
               "cache_write": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cache_write_1h": {
                 "default": 0,
                 "format": "uint64",
                 "minimum": 0,
@@ -36087,6 +36123,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "cache_write_1h": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "input": {
                 "format": "uint64",
                 "minimum": 0,
@@ -38537,6 +38579,12 @@
             "type": "integer"
           },
           "cache_write": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cache_write_1h": {
             "default": 0,
             "format": "uint64",
             "minimum": 0,
