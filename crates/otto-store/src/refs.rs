@@ -6,6 +6,7 @@
 //! become `{"$otto_ref": "item"|"input"|"output"}`, read back from `items`/`item_versions` (by the event's seq) and
 //! `tool_calls` (by its `call_id`). Readers of the store's API always get the full JSON.
 
+use crate::files;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, params, types::Type};
 use serde_json::Value;
@@ -44,20 +45,34 @@ pub(crate) fn externalize(conn: &Connection, value: &mut Value) -> rusqlite::Res
     Ok(moved)
 }
 
-/// Stores `bytes` once; their hash.
-pub(crate) fn put(conn: &Connection, bytes: &[u8]) -> rusqlite::Result<String> {
-    let hash = Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| {
+pub(crate) fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| {
         use std::fmt::Write;
         let _ = write!(s, "{b:02x}");
         s
-    });
+    })
+}
+
+fn io(error: std::io::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+}
+
+/// Stores `bytes` once, large ones as a file (`files`); their hash.
+pub(crate) fn put(conn: &Connection, bytes: &[u8]) -> rusqlite::Result<String> {
+    let hash = hash(bytes);
+    if files::put(conn, &hash, bytes).map_err(io)? {
+        return Ok(hash);
+    }
     conn.prepare_cached("INSERT INTO blobs VALUES(?1,?2) ON CONFLICT DO NOTHING")?.execute(params![hash, bytes])?;
     Ok(hash)
 }
 
 /// Blob `hash`'s bytes; `None` (logged) when it is missing.
 pub(crate) fn get(conn: &Connection, hash: &str) -> rusqlite::Result<Option<Vec<u8>>> {
-    let bytes = conn.prepare_cached("SELECT data FROM blobs WHERE sha256=?")?.query_row([hash], |r| r.get(0)).optional()?;
+    let bytes = match conn.prepare_cached("SELECT data FROM blobs WHERE sha256=?")?.query_row([hash], |r| r.get(0)).optional()? {
+        None => files::get(conn, hash).map_err(io)?,
+        stored => stored,
+    };
     if bytes.is_none() {
         tracing::warn!(hash, "missing blob");
     }

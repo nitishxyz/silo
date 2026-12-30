@@ -88,4 +88,6 @@ CREATE TABLE blob_candidates (sha256 TEXT PRIMARY KEY) WITHOUT ROWID;
     ),
     // Lookup indexes, built by `migrate::indexed`.
     (6, ""),
+    // Large blobs as files (`files`): what is left to move.
+    (7, ""),
 ];

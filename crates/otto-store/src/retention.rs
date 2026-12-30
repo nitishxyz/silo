@@ -4,9 +4,12 @@
 //! the database uses `auto_vacuum=INCREMENTAL` and [`Store::maintain`] gives free pages back in idle time.
 //! Migration 5 ([`bounded`]) collects every unreferenced blob once.
 
-use crate::{Migration, Result, Store, now, refs};
+use crate::{Migration, Result, Store, files, now, refs};
 use rusqlite::{Connection, ToSql, TransactionBehavior};
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 pub(crate) const BOUNDED: i64 = 5;
 pub(crate) const STEPS: u32 = 1;
@@ -40,17 +43,32 @@ impl Store {
         let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let idle = now().saturating_sub(UNDO_IDLE_MS);
         let undo_dropped = drop_undo(&tx, "session_id IN (SELECT id FROM sessions WHERE archived OR updated_at<?1)", &[&idle])?;
-        let blobs_deleted = collect(&tx)?;
+        let unused = collect(&tx)?;
+        let mut blobs_deleted = 0;
+        let mut rows = tx.prepare("DELETE FROM blobs WHERE sha256=?1")?;
+        for hash in &unused {
+            blobs_deleted += rows.execute([hash])?;
+        }
+        drop(rows);
         tx.commit()?;
+        // Files can't be rolled back: they go once nothing refers to them for good.
+        blobs_deleted += unused.iter().filter(|hash| files::remove(&self.connection, hash)).count();
+        Ok(Maintained { undo_dropped, blobs_deleted, pages_freed: self.free_pages(VACUUM_PAGES, Duration::MAX)? })
+    }
+
+    /// Gives up to `most` free pages back to the file system, stopping after `within`; how many.
+    pub(crate) fn free_pages(&self, most: i64, within: Duration) -> Result<i64> {
         let free = |c: &Connection| c.pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0));
         let before = free(&self.connection)?;
-        if before > 0 {
+        // 0 would mean all of them.
+        if before > 0 && most > 0 {
             // Each step frees a page.
-            let mut stmt = self.connection.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_PAGES})"))?;
+            let mut stmt = self.connection.prepare(&format!("PRAGMA incremental_vacuum({most})"))?;
             let mut rows = stmt.query([])?;
-            while rows.next()?.is_some() {}
+            let start = Instant::now();
+            while rows.next()?.is_some() && start.elapsed() < within {}
         }
-        Ok(Maintained { undo_dropped, blobs_deleted, pages_freed: before - free(&self.connection)? })
+        Ok(before - free(&self.connection)?)
     }
 }
 
@@ -74,13 +92,13 @@ pub(crate) fn forget<'a>(conn: &Connection, hashes: impl IntoIterator<Item = &'a
     Ok(())
 }
 
-/// Deletes the candidates nothing refers to (no stored JSON, no undo edit); how many. Run inside one transaction:
-/// a reference added meanwhile would otherwise be missed.
-pub(crate) fn collect(conn: &Connection) -> Result<usize> {
+/// The candidates nothing refers to (no stored JSON, no undo edit), for the caller to delete; none stay candidates.
+/// Run inside one transaction: a reference added meanwhile would otherwise be missed.
+fn collect(conn: &Connection) -> Result<HashSet<String>> {
     let mut candidates: HashSet<String> =
         conn.prepare("SELECT sha256 FROM blob_candidates")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     if candidates.is_empty() {
-        return Ok(0);
+        return Ok(candidates);
     }
     for column in ["before", "after"] {
         let mut stmt = conn.prepare(&format!("SELECT {column} FROM undo_edits WHERE {column} IS NOT NULL"))?;
@@ -112,20 +130,21 @@ pub(crate) fn collect(conn: &Connection) -> Result<usize> {
             }
         }
     }
-    let mut delete = conn.prepare("DELETE FROM blobs WHERE sha256=?1")?;
-    let mut deleted = 0;
-    for hash in &candidates {
-        deleted += delete.execute([hash])?;
-    }
     conn.execute("DELETE FROM blob_candidates", [])?;
-    Ok(deleted)
+    Ok(candidates)
 }
 
 /// Migration 5: every blob is a candidate once (deltas stored blobs that compaction then orphaned).
 pub(crate) fn bounded(conn: &Connection, progress: &dyn Fn(Migration)) -> Result<()> {
     progress(Migration::Step { done: 0, of: STEPS });
     conn.execute("INSERT OR IGNORE INTO blob_candidates SELECT sha256 FROM blobs", [])?;
-    let deleted = collect(conn)?;
+    // Rows only: a database this old has no files, but those migration 4 just wrote, all referred to.
+    let unused = collect(conn)?;
+    let deleted = unused.len();
+    let mut rows = conn.prepare("DELETE FROM blobs WHERE sha256=?1")?;
+    for hash in &unused {
+        rows.execute([hash])?;
+    }
     tracing::info!(deleted, "store migration: unreferenced blobs");
     progress(Migration::Step { done: 1, of: STEPS });
     Ok(())

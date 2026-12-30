@@ -41,11 +41,13 @@ fn undo_history_is_capped_and_kept_across_reopening() {
         &store,
         "SELECT count(*) FROM (SELECT before FROM undo_edits WHERE before IS NOT NULL UNION SELECT after FROM undo_edits WHERE after IS NOT NULL)",
     );
-    assert_eq!(count(&store, "SELECT count(*) FROM blobs"), kept);
+    let files = || files::tests::files(&path).len();
+    assert_eq!(count(&store, "SELECT count(*) FROM blobs") + i64::try_from(files()).unwrap(), kept);
     // An archived session's history goes.
     store.update_session(&id, SessionUpdate { archived: Some(true), ..Default::default() }).unwrap();
     assert!(store.maintain().unwrap().undo_dropped > 0);
     assert_eq!((count(&store, "SELECT count(*) FROM undo_edits"), count(&store, "SELECT count(*) FROM blobs")), (0, 0));
+    assert_eq!(files(), 0);
 }
 
 #[test]

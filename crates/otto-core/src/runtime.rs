@@ -23,6 +23,11 @@ pub trait ModelResolver: Send + Sync {
 pub const MODEL_REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 /// How often the store's idle-time upkeep runs (`Store::maintain`), skipped while a session works.
 pub const MAINTAIN_EVERY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// When after a start the large blobs still in the database begin to move to files: once clients loaded.
+const MOVE_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// The most a step of that moves, and how long it keeps the store from sessions (but for a slow disk).
+const MOVE_STEP: usize = 2 << 20;
+const MOVE_FOR: std::time::Duration = std::time::Duration::from_millis(30);
 pub struct RuntimeConfig {
     pub store: Arc<Mutex<Store>>,
     pub models: Arc<dyn ModelResolver>,
@@ -196,6 +201,7 @@ impl Runtime {
             .await?;
         runtime.spawn_model_refresh();
         runtime.spawn_maintenance();
+        runtime.spawn_move_large();
         Ok(runtime)
     }
     /// Every [`MAINTAIN_EVERY`] while no session works, the store's upkeep (`Store::maintain`). Ends with the runtime.
@@ -215,6 +221,45 @@ impl Runtime {
                     Ok(_) => {}
                     Err(error) => tracing::warn!(%error, "store upkeep failed"),
                 }
+            }
+        });
+    }
+    /// Moves the large blobs of a database from before they were files (`Store::move_large`), then gives the space back:
+    /// small steps with pauses several times as long, so sessions keep the store. Ends when nothing is left.
+    fn spawn_move_large(&self) {
+        let inner = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep(MOVE_AFTER).await;
+            let mut total = otto_store::Moved::default();
+            loop {
+                let Some(runtime) = inner.upgrade().map(Runtime) else { return };
+                if runtime.0.closing.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let moved = runtime
+                    .db(|s| {
+                        let start = std::time::Instant::now();
+                        Ok((s.move_large(MOVE_STEP, MOVE_FOR)?, start.elapsed()))
+                    })
+                    .await;
+                drop(runtime);
+                match moved {
+                    Ok((moved, _)) if moved == otto_store::Moved::default() => break,
+                    Ok((moved, took)) => {
+                        total.blobs += moved.blobs;
+                        total.bytes += moved.bytes;
+                        total.pages += moved.pages;
+                        tokio::time::sleep((took * 4).max(std::time::Duration::from_millis(100))).await;
+                    }
+                    // Nothing is lost: the rest stays in the database until the next start.
+                    Err(error) => {
+                        tracing::warn!(%error, ?total, "moving large blobs to files stopped");
+                        return;
+                    }
+                }
+            }
+            if total != otto_store::Moved::default() {
+                tracing::info!(?total, "large blobs moved to files");
             }
         });
     }

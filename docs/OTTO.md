@@ -1006,6 +1006,11 @@ Idle ─prompt─▶ Building ─▶ Streaming ─tool calls─▶ Gating(approv
   store's lock (38 s to start and seconds per agent block on a 9 GB history).
 - A session opens even when its model can't be resolved (withdrawn from the plan, signed out): its history shows,
   another model can be picked, and a turn fails with the reason (`unavailable.rs`).
+- Large blobs as files (`files.rs`, schema 7): content of 16 KiB or more (images, long outputs) is
+  `otto.blobs/<2 hex>/<sha256>` beside `otto.db`, written and synced before the transaction that refers to it commits;
+  smaller content stays in the `blobs` table. A backup needs both. An existing database moves its large blobs while otto
+  runs (`Store::move_large`, steps of about 30 ms from 30 s after a start), each read back and checked before its row
+  goes, then gives the space back. The refs in the JSON don't change.
 - Tool journal: `intent` before executing, `outcome` before the result item, both fsynced. On restart, an intent
   without an outcome becomes a `ToolResult{is_error, "outcome unknown"}` and is never re-run.
 - Turns interrupted by a daemon restart are marked `interrupted`; the user resumes them explicitly.

@@ -231,9 +231,9 @@ fn the_migration_stores_everything_once_and_reads_back_the_same() {
     };
     let seen = std::cell::RefCell::new(Vec::new());
     let mut store = Store::open_with(&path, &|m| seen.borrow_mut().push(m)).unwrap();
-    let steps = (0..=10).map(|done| Migration::Step { done, of: 10 });
+    let steps = (0..=11).map(|done| Migration::Step { done, of: 11 });
     assert_eq!(seen.into_inner(), steps.chain([Migration::Compacting]).collect::<Vec<_>>(), "each step is told, compacting last");
-    assert_eq!(store.connection.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 6);
+    assert_eq!(store.connection.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 7);
     assert_eq!(store.items("s").unwrap(), items_before);
     let after = store.events_since("s", 0, 100).unwrap();
     let kept: Vec<_> = before.iter().filter(|(seq, ..)| ![5, 8].contains(seq)).cloned().collect();

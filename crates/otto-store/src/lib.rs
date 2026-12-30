@@ -7,6 +7,7 @@
 //! outcome before appending the result item. Recovery must run with actors stopped.
 
 mod coalescer;
+mod files;
 mod migrate;
 mod refs;
 mod retention;
@@ -14,6 +15,7 @@ mod schema;
 mod undo;
 
 pub use coalescer::Coalescer;
+pub use files::Moved;
 pub use otto_llm::{event::Usage, types::Item};
 pub use retention::{Maintained, UNDO_IDLE_MS, UNDO_PER_FILE, UNDO_SESSION_BYTES, VACUUM_PAGES};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -33,6 +35,8 @@ pub enum Error {
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error("not found: {0}")]
     NotFound(String),
     #[error("unsupported schema version {0}")]
@@ -246,6 +250,7 @@ impl Store {
             migrate::STORED_ONCE => migrate::STEPS,
             retention::BOUNDED => retention::STEPS,
             migrate::INDEXED => migrate::INDEXES.len() as u32,
+            files::LARGE => 1,
             _ => 0,
         };
         let total = schema::MIGRATIONS.iter().filter(|m| m.0 > version).map(|m| steps(m.0)).sum();
@@ -262,6 +267,11 @@ impl Store {
                     migrate::STORED_ONCE => migrate::stored_once(&tx, &told)?,
                     retention::BOUNDED => retention::bounded(&tx, &told)?,
                     migrate::INDEXED => migrate::indexed(&tx, &told)?,
+                    files::LARGE => {
+                        told(Migration::Step { done: 0, of: 1 });
+                        files::large_index(&tx)?;
+                        told(Migration::Step { done: 1, of: 1 });
+                    }
                     _ => {}
                 }
                 base += steps(number);
