@@ -235,6 +235,7 @@ async fn a_job_whose_block_lives_on_is_resumed_after_a_restart() {
         started_at: 7,
         timeout: None,
         prompt: true,
+        service: false,
     };
     assert!(!host.resume(job("gone", "fake"), cx.clone()).await.unwrap(), "its block is gone");
     assert!(!host.resume(job("b1", "other"), cx.clone()).await.unwrap(), "another host's");

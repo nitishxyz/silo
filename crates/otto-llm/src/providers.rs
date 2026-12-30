@@ -42,6 +42,14 @@ pub const IDS: &[&str] = &[
     google::plan::PROVIDER,
 ];
 const XAI_URL: &str = "https://api.x.ai/v1";
+/// Providers whose own API can be reached at another address (a gateway), with an API key:
+/// id, default address, environment override.
+const GATEWAYS: &[(&str, &str, &str)] = &[
+    ("anthropic", "https://api.anthropic.com", "OTTO_SILO_ANTHROPIC_BASE_URL"),
+    ("openai", "https://api.openai.com/v1", "OTTO_SILO_OPENAI_BASE_URL"),
+];
+/// The context window of a local or custom model nothing describes.
+const UNKNOWN_CONTEXT: u64 = 32_768;
 
 /// A provider's name as people say it (`anthropic` → `Claude`), for messages.
 #[must_use]
@@ -110,7 +118,7 @@ pub struct AuthStatus {
     pub expires_at_ms: Option<u64>,
     pub account_id: Option<String>,
     pub error: Option<String>,
-    /// The endpoint for local and custom providers.
+    /// The endpoint for local and custom providers, and a gateway set for Anthropic or OpenAI.
     #[serde(default)]
     pub base_url: Option<String>,
     /// Subscription plan label (`Max`, `Pro`, `Plus`, …) when the sign-in reports it.
@@ -211,19 +219,31 @@ impl Providers {
         &self.store
     }
 
-    /// The endpoint configured for a local or custom provider (`settings.json`
-    /// in the state dir), else its environment override or default.
+    /// The endpoint configured for a local or custom provider (`providers.json`
+    /// in the state dir), else its environment override or default. For Anthropic
+    /// and OpenAI, only an address that replaces their own.
     #[must_use]
     pub fn base_url(&self, provider: &str) -> Option<String> {
         let configured = self.settings()[provider]["base_url"].as_str().map(str::to_owned);
+        if let Some((_, _, env)) = GATEWAYS.iter().find(|(id, ..)| *id == provider) {
+            let url = configured.or_else(|| std::env::var(env).ok())?;
+            return Some(url.trim().trim_end_matches('/').to_owned()).filter(|url| !url.is_empty());
+        }
         compat::dialect(provider)?.base(configured.as_deref())
     }
 
-    /// Set or clear the base URL of a local or custom provider.
+    /// Whether `set_base_url` takes this provider.
+    #[must_use]
+    pub fn takes_base_url(&self, provider: &str) -> bool {
+        GATEWAYS.iter().any(|(id, ..)| *id == provider) || compat::dialect(provider).is_some_and(|d| d.discovery.is_some())
+    }
+
+    /// Set or clear the base URL of a local or custom provider, or of a gateway serving
+    /// Anthropic's or OpenAI's own API (API keys only: a subscription always goes to the provider).
     /// # Errors
     /// Unknown providers, providers with a fixed endpoint, or write failures.
     pub fn set_base_url(&self, provider: &str, url: Option<&str>) -> Result<(), LlmError> {
-        if !compat::dialect(provider).is_some_and(|d| d.discovery.is_some()) {
+        if !self.takes_base_url(provider) {
             return Err(LlmError::new(ErrorClass::InvalidRequest, format!("{provider} has a fixed endpoint")));
         }
         let url = url.map(str::trim).filter(|u| !u.is_empty());
@@ -234,10 +254,39 @@ impl Providers {
         }
         let mut settings = self.settings();
         settings[provider]["base_url"] = url.map_or(serde_json::Value::Null, Into::into);
+        self.save_settings(&settings)
+    }
+
+    /// The context window set for `provider`'s `model`: the model's own, else the provider's.
+    #[must_use]
+    pub fn context_window(&self, provider: &str, model: &str) -> Option<u64> {
+        context_setting(&self.settings(), provider, model)
+    }
+
+    /// Set (or with `None` clear) the context window of `provider`'s `model`, or of all its models.
+    /// # Errors
+    /// Unknown providers, a zero window, or write failures.
+    pub fn set_context_window(&self, provider: &str, model: Option<&str>, tokens: Option<u64>) -> Result<(), LlmError> {
+        if !IDS.contains(&provider) {
+            return Err(unknown(provider));
+        }
+        if tokens == Some(0) || model.is_some_and(|m| m.trim().is_empty()) {
+            return Err(LlmError::new(ErrorClass::InvalidRequest, "a context window needs a model id and more than 0 tokens"));
+        }
+        let mut settings = self.settings();
+        let value = tokens.map_or(serde_json::Value::Null, Into::into);
+        match model {
+            Some(model) => settings[provider]["models"][model]["context_window"] = value,
+            None => settings[provider]["context_window"] = value,
+        }
+        self.save_settings(&settings)
+    }
+
+    fn save_settings(&self, settings: &serde_json::Value) -> Result<(), LlmError> {
         let io = |e: std::io::Error| LlmError::new(ErrorClass::Other, format!("provider settings: {e}"));
         std::fs::create_dir_all(&self.state_dir).map_err(io)?;
         let temp = self.state_dir.join(format!(".providers-{}.tmp", rand::random::<u64>()));
-        std::fs::write(&temp, serde_json::to_vec_pretty(&settings).unwrap_or_default()).map_err(io)?;
+        std::fs::write(&temp, serde_json::to_vec_pretty(settings).unwrap_or_default()).map_err(io)?;
         std::fs::rename(&temp, self.state_dir.join("providers.json")).map_err(io)
     }
 
@@ -289,7 +338,7 @@ impl Providers {
             list_pricing: None,
         });
         if info.caps.context_window == 0 {
-            info.caps.context_window = 32_768;
+            info.caps.context_window = UNKNOWN_CONTEXT;
         }
         CatalogEntry {
             info,
@@ -454,6 +503,12 @@ impl Providers {
             }
             entries.extend(self.catalog.read().unwrap_or_else(|e| e.into_inner()).models(&entry.id, mode));
         }
+        let settings = self.settings();
+        for CatalogEntry { info, .. } in &mut entries {
+            if let Some(window) = context_setting(&settings, info.provider.as_str(), &info.id) {
+                info.caps.context_window = window;
+            }
+        }
         entries
     }
 
@@ -468,9 +523,18 @@ impl Providers {
         self.catalog.read().unwrap_or_else(|e| e.into_inner()).entry(provider, id, None).map(|entry| entry.auth).unwrap_or_default()
     }
 
-    /// Catalog metadata, with estimated fallback capabilities for unknown model ids.
+    /// Catalog metadata, with estimated fallback capabilities for unknown model ids and the
+    /// context window the user set.
     #[must_use]
     pub fn model_info(&self, provider: &str, id: &str) -> Option<ModelInfo> {
+        let mut info = self.described(provider, id)?;
+        if let Some(window) = self.context_window(provider, id) {
+            info.caps.context_window = window;
+        }
+        Some(info)
+    }
+
+    fn described(&self, provider: &str, id: &str) -> Option<ModelInfo> {
         if !IDS.contains(&provider) {
             return None;
         }
@@ -546,7 +610,7 @@ impl Providers {
                 None => return Err(login_required(provider)),
             },
         };
-        let info = if dialect.is_some() || REMOTE.contains(&provider) {
+        let mut info = if dialect.is_some() || REMOTE.contains(&provider) {
             self.model_info(provider, model).ok_or_else(|| unknown(provider))?
         } else {
             let catalog = self.catalog.read().unwrap_or_else(|e| e.into_inner());
@@ -560,6 +624,19 @@ impl Providers {
             catalog
                 .info_or_fallback(provider, model, Some(mode))
                 .ok_or_else(|| LlmError::new(ErrorClass::InvalidRequest, "model unavailable for current auth mode"))?
+        };
+        if let Some(window) = self.context_window(provider, model) {
+            info.caps.context_window = window;
+        }
+        // A subscription's token only ever goes to the provider itself.
+        let gateway = self.base_url(provider).filter(|_| mode == AuthMode::ApiKey);
+        if provider == "openai" && gateway.is_some() {
+            // Steering exists only over OpenAI's WebSocket; gateways serve HTTP.
+            info.caps.steering = false;
+        }
+        let own = |provider: &str| {
+            let default = GATEWAYS.iter().find(|(id, ..)| *id == provider).map_or("", |(_, url, _)| url);
+            gateway.clone().unwrap_or_else(|| default.to_owned())
         };
         let http = HttpClient::new()?;
         let retry = RetryPolicy::default();
@@ -590,8 +667,8 @@ impl Providers {
             })) as Arc<dyn Model>
         };
         Ok(match (provider, dialect) {
-            ("anthropic", _) => messages("https://api.anthropic.com".into(), auth, mode, info),
-            ("openai", _) => responses("https://api.openai.com/v1", auth, mode, info),
+            ("anthropic", _) => messages(own(provider), auth, mode, info),
+            ("openai", _) => responses(&own(provider), auth, mode, info),
             ("xai", _) if mode == AuthMode::Subscription => openai::xai::model(info, auth, http.clone(), retry.clone(), idle_timeout),
             ("xai", _) => responses(XAI_URL, auth, mode, info),
             ("google", _) => Arc::new(google::GoogleModel::new(google::GoogleConfig {
@@ -693,7 +770,7 @@ impl Providers {
                     expires_at_ms: None,
                     account_id: None,
                     error: None,
-                    base_url: compat::dialect(provider).filter(|d| d.discovery.is_some()).and_then(|_| self.base_url(provider)),
+                    base_url: if self.takes_base_url(provider) { self.base_url(provider) } else { None },
                     plan: None,
                     email: None,
                 };
@@ -866,6 +943,11 @@ fn go_info(info: &mut ModelInfo) {
     info.pricing = Some(crate::Pricing::default());
 }
 
+/// `context_window` in `providers.json`: `provider`'s `models.<id>`, else the provider's.
+fn context_setting(settings: &serde_json::Value, provider: &str, model: &str) -> Option<u64> {
+    let provider = &settings[provider];
+    provider["models"][model]["context_window"].as_u64().or_else(|| provider["context_window"].as_u64()).filter(|tokens| *tokens > 0)
+}
 fn unknown(provider: &str) -> LlmError {
     LlmError::new(ErrorClass::InvalidRequest, format!("unknown provider {provider:?}; choose one of {}", IDS.join(", ")))
 }
@@ -913,6 +995,57 @@ mod tests {
         f.1.logout("anthropic").unwrap();
         assert_eq!(f.1.credential_with_env("anthropic", |_| Some("env-key".into())).unwrap(), Some(Credential::ApiKey { key: "env-key".into() }));
         assert_eq!(f.1.credential_with_env("anthropic", |_| None).unwrap(), None);
+    }
+    #[test]
+    fn context_windows_are_set_per_provider_and_model() {
+        let f = Fixture::new();
+        f.1.set_base_url("custom", Some("http://127.0.0.1:9/v1")).unwrap();
+        let window = |id: &str| f.1.resolve_model("custom", id).unwrap().info().caps.context_window;
+        assert_eq!(window("big"), UNKNOWN_CONTEXT);
+        f.1.set_context_window("custom", None, Some(100_000)).unwrap();
+        f.1.set_context_window("custom", Some("big"), Some(200_000)).unwrap();
+        assert_eq!((window("big"), window("other")), (200_000, 100_000));
+        assert_eq!(f.1.model_info("custom", "big").unwrap().caps.context_window, 200_000);
+        f.1.set_context_window("custom", Some("big"), None).unwrap();
+        assert_eq!(window("big"), 100_000);
+        assert_eq!(f.1.base_url("custom").as_deref(), Some("http://127.0.0.1:9/v1"), "other settings stay");
+        assert!(f.1.set_context_window("custom", None, Some(0)).is_err());
+        assert!(f.1.set_context_window("nowhere", None, Some(1)).is_err());
+    }
+    /// A gateway gets API-key requests in the provider's own format, and never a subscription's token.
+    #[tokio::test]
+    async fn a_gateway_serves_api_keys_only() {
+        use std::io::{Read, Write};
+        for (provider, model, base, path) in
+            [("anthropic", "claude-sonnet-5-5", "", "/v1/messages"), ("openai", "gpt-6.1-sol", "/v1", "/v1/responses")]
+        {
+            let f = Fixture::new();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}{base}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut head = [0; 2048];
+                let n = socket.read(&mut head).unwrap();
+                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+                String::from_utf8_lossy(&head[..n]).into_owned()
+            });
+            f.1.set_base_url(provider, Some(&format!("{url}/"))).unwrap();
+            f.1.store.set(provider, Credential::ApiKey { key: "gateway-key".into() }).unwrap();
+            let resolved = f.1.resolve_model(provider, model).unwrap();
+            assert!(!resolved.info().caps.steering, "{provider}");
+            let request = crate::Request { model: model.into(), items: vec![crate::Item::user_text("u", "hi")], ..Default::default() };
+            if let Ok(stream) = resolved.stream(request, crate::CallCx::default()).await {
+                let _ = futures::StreamExt::collect::<Vec<_>>(stream).await;
+            }
+            let head = tokio::task::spawn_blocking(move || server.join().unwrap()).await.unwrap();
+            assert!(head.starts_with(&format!("POST {path} ")), "{provider}: {head}");
+            assert!(head.contains("gateway-key"), "{provider}: {head}");
+            let status = f.1.status().into_iter().find(|s| s.provider == provider).unwrap();
+            assert_eq!(status.base_url.as_deref(), Some(url.as_str()));
+            f.1.set_base_url(provider, None).unwrap();
+            assert_eq!(f.1.base_url(provider), None);
+        }
+        assert!(Fixture::new().1.set_base_url("google", Some("http://127.0.0.1:9")).is_err());
     }
     #[test]
     fn defaults_and_unknown_models() {

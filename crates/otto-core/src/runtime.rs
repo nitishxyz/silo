@@ -165,6 +165,7 @@ pub(crate) struct Inner {
     plans: Mutex<std::collections::BTreeMap<String, otto_llm::PlanUsage>>,
     /// Shell jobs a restart left in terminal blocks, re-attached by `deliver_pending`.
     orphans: Mutex<Vec<crate::recovery::Orphan>>,
+    pub work: crate::work::Tracker,
 }
 impl Runtime {
     /// Recover interrupted tool calls before accepting any new work.
@@ -190,6 +191,7 @@ impl Runtime {
             auto_title: std::sync::atomic::AtomicBool::new(false),
             plans: Mutex::new(plans),
             orphans: Mutex::new(Vec::new()),
+            work: Default::default(),
         }));
         let orphans = runtime.db(crate::recovery::recover).await?;
         *runtime.0.orphans.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = orphans;
@@ -784,7 +786,20 @@ impl Runtime {
         let runtime = self.clone();
         Box::pin(async move {
             let handle = runtime.session(&id).await?;
-            handle.tx.send(crate::session::Command::Wake).await.map_err(|_| Error::Closed)
+            let permit = handle.tx.reserve().await.map_err(|_| Error::Closed)?;
+            // Busy from here, as for a prompt: the turn it starts is never missed.
+            let mut busy = handle.busy.lock().map_err(|_| Error::Closed)?;
+            *busy = true;
+            permit.send(crate::session::Command::Wake);
+            Ok(())
+        })
+    }
+    /// Add a system item to session `id` without starting a turn. Boxed like `wake`.
+    pub(crate) fn note(&self, id: String, text: String) -> futures::future::BoxFuture<'static, Result<()>> {
+        let runtime = self.clone();
+        Box::pin(async move {
+            let handle = runtime.session(&id).await?;
+            handle.tx.send(crate::session::Command::Note(text)).await.map_err(|_| Error::Closed)
         })
     }
     /// Wake every session whose children finished while it was not running
@@ -966,25 +981,17 @@ impl Runtime {
     /// Session `id`'s background jobs (`job.list`).
     pub async fn list_jobs(&self, id: &str) -> Result<Vec<otto_proto::JobInfo>> {
         self.session(id).await?;
-        Ok(self
-            .jobs()
-            .list(id)
-            .await
-            .into_iter()
-            .map(|j| otto_proto::JobInfo {
-                job_id: j.job_id,
-                kind: match j.kind {
-                    otto_tools::jobs::JobKind::Shell => otto_proto::JobKind::Shell,
-                    otto_tools::jobs::JobKind::Media => otto_proto::JobKind::Media,
-                },
-                command: j.command,
-                call_id: j.call_id,
-                block_id: j.block_id,
-                started_at: j.started_at,
-                completed: j.completed,
-                progress: j.progress,
-            })
-            .collect())
+        Ok(self.list_jobs_of(id).await)
+    }
+    pub(crate) async fn list_jobs_of(&self, id: &str) -> Vec<otto_proto::JobInfo> {
+        self.jobs().list(id).await.into_iter().map(job_info).collect()
+    }
+    /// Stop the running jobs of session `id` and its sub-agents (with `services`, only those) without waking them,
+    /// and wait for them to end (`job.stop`): which they were.
+    pub async fn stop_jobs(&self, id: &str, services: bool) -> Result<Vec<otto_proto::JobInfo>> {
+        self.session(id).await?;
+        let ids = self.family(id).await?;
+        Ok(self.jobs().stop(&ids, services).await.into_iter().map(job_info).collect())
     }
     /// Stop session `id`'s job `job_id` (`job.kill`).
     pub async fn kill_job(&self, id: &str, job_id: &str) -> Result<()> {
@@ -1039,6 +1046,22 @@ impl Runtime {
             self.changed();
         }
         Ok(applied)
+    }
+}
+pub(crate) fn job_info(j: otto_tools::jobs::JobInfo) -> otto_proto::JobInfo {
+    otto_proto::JobInfo {
+        job_id: j.job_id,
+        kind: match j.kind {
+            otto_tools::jobs::JobKind::Shell => otto_proto::JobKind::Shell,
+            otto_tools::jobs::JobKind::Media => otto_proto::JobKind::Media,
+        },
+        command: j.command,
+        call_id: j.call_id,
+        block_id: j.block_id,
+        started_at: j.started_at,
+        completed: j.completed,
+        progress: j.progress,
+        service: j.service,
     }
 }
 /// `row` with its context use: a session stored before otto kept one gets it

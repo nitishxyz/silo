@@ -14,6 +14,7 @@ otto-proto.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tokio-util.workspace = true
 futures.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 jsonschema = { version = "0.59", default-features = false }
 tracing.workspace = true

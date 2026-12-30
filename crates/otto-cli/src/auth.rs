@@ -19,6 +19,19 @@ pub async fn run(command: AuthCommand, providers: &Providers) -> Result<()> {
             eprintln!("Removed stored credentials for {provider}. Environment API keys are unchanged.");
             Ok(())
         }
+        AuthCommand::Context { model, tokens } => {
+            let (provider, id) = model.split_once('/').map_or((model.as_str(), None), |(p, m)| (p, Some(m)));
+            let tokens = match tokens.as_str() {
+                "default" => None,
+                n => Some(n.replace('_', "").parse::<u64>().map_err(|_| anyhow::anyhow!("give a number of tokens, or `default`"))?),
+            };
+            providers.set_context_window(provider, id, tokens)?;
+            match tokens {
+                Some(n) => eprintln!("Context window of {model}: {n} tokens. Sessions already open keep theirs until the daemon restarts."),
+                None => eprintln!("Context window of {model}: back to the default."),
+            }
+            Ok(())
+        }
         AuthCommand::Status => {
             providers.discover_local().await;
             println!("PROVIDER\tMODE\tSIGNED IN\tEXPIRES (unix ms)\tACCOUNT\tENDPOINT\tEMAIL");
@@ -52,7 +65,12 @@ async fn login(args: LoginArgs, providers: &Providers) -> Result<()> {
     }
     let modes = providers.login_modes(&provider);
     let subscription = modes.contains(&AuthMode::Subscription);
-    // Local and custom servers: where they listen. The environment override wins when set.
+    // Anthropic or OpenAI behind another address: with a key, never a subscription's tokens.
+    let gateway = args.base_url.as_deref().is_some_and(|u| !u.trim().is_empty()) && otto_llm::compat::dialect(&provider).is_none();
+    if gateway && (args.subscription || args.max || args.console || args.device) {
+        bail!("--base-url needs an API key; subscriptions always use {provider}'s own address");
+    }
+    // Local and custom servers: where they listen, else their environment override.
     if let Some(url) = &args.base_url {
         providers.set_base_url(&provider, Some(url))?;
     } else if let Some(default) = providers.base_url(&provider).or_else(|| (provider == "custom").then(String::new))
@@ -66,7 +84,7 @@ async fn login(args: LoginArgs, providers: &Providers) -> Result<()> {
             bail!("{provider} needs a base URL");
         }
     }
-    let mut mode = if args.api_key.is_some() {
+    let mut mode = if args.api_key.is_some() || gateway {
         LoginMode::ApiKey
     } else if args.device {
         LoginMode::Device
@@ -140,6 +158,12 @@ async fn login(args: LoginArgs, providers: &Providers) -> Result<()> {
         String::new()
     };
     providers.complete_login(flow, &input).await?;
+    // Said every time: an address set earlier gets this key too.
+    if mode == LoginMode::ApiKey
+        && let Some(url) = providers.base_url(&provider).filter(|_| otto_llm::compat::dialect(&provider).is_none())
+    {
+        eprintln!("Requests go to {url} (`--base-url=` goes back to {provider}'s own).");
+    }
     match providers.status().into_iter().find(|s| s.provider == provider).and_then(|s| s.plan) {
         Some(plan) => eprintln!("Signed in to {provider} ({plan})."),
         None => eprintln!("Signed in to {provider}."),

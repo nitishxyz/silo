@@ -138,6 +138,23 @@ async fn prompt_notes_attachments_and_sends_images_downscaled() {
     // Forks keep them; archiving removes the session's folder.
     let fork = r.fork(&s.id, s.view().await.unwrap().seq).await.unwrap();
     assert!(dir.path().join("state/attachments").join(&fork.id).join(format!("{}.json", shot.id)).exists());
+    // So does a session exported to a file and imported again.
+    let file = dir.path().join("moved.json");
+    let file = file.to_str().unwrap();
+    let done = r.export(&s.id, file).await.unwrap();
+    assert_eq!(done.attachments, 2);
+    assert!(r.export(&s.id, file).await.is_err(), "an existing file is never replaced");
+    let project = s.view().await.unwrap().info.project_id;
+    let imported = r.import(file, &project).await.unwrap();
+    let copy = r.attachment_get(&imported.id, &notes.id, 0, None).await.unwrap();
+    assert_eq!(copy.name, "notes.txt");
+    assert_eq!(imported.view().await.unwrap().items[0].parts, s.view().await.unwrap().items[0].parts);
+    // A file whose attachment would land outside the session's folder is refused.
+    let mut bad: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    bad["attachments"][0]["name"] = "../../evil".into();
+    let tampered = dir.path().join("bad.json");
+    std::fs::write(&tampered, bad.to_string()).unwrap();
+    assert!(r.import(tampered.to_str().unwrap(), &project).await.is_err());
     r.archive(&s.id, true).await.unwrap();
     assert!(!stored.exists());
     assert!(r.attachment_put(&s.id, "late.txt", "text/plain", b"x".to_vec(), None).await.is_err());

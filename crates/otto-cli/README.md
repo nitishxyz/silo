@@ -19,7 +19,25 @@ start `otto-silo server --daemon` automatically when needed.
   a TTY they deny with a message. `--approve` sets server-side policy on creation
   and switches it before prompting with `--session` or `--continue`; no daemon
   configuration is needed. The run header and session listing show the current approval mode.
-  Ctrl-C sends cancellation and exits 130.
+  Ctrl-C and SIGTERM send cancellation and exit 130. `--questions wait|decline`: without
+  a TTY, the model's questions stay open for `answer`, or are declined (the default).
+  After the last turn, `run` waits for background commands and sub-agents (their results
+  start another turn) but not for services (`shell` with `service:true`: dev servers,
+  watchers), and stops the services before it exits. `--background-wait 30m` (the
+  default) limits the wait, counted from the end of the last turn; what still runs then
+  is stopped and named on stderr and, with `--json`, in a `background.stopped` line
+  (`data.jobs`, `data.subagents`; `live: true` and no `seq`). The exit status stays the
+  turn's. A cancelled or failed turn stops them all. While it waits, `run` handles a
+  sub-agent's approvals as its own, and its questions once the main agent left them open.
+- `answer SESSION [--question ID] [--decline | --content JSON] TEXT`: answer a session's
+  pending question; the running turn goes on. `--content` fills an MCP server's form.
+- `auth login anthropic|openai --api-key=KEY --base-url URL`: use a gateway serving the
+  provider's own API (Messages, Responses), so reasoning carries over between steps. The
+  URL is what `/v1/messages` (Anthropic, without `/v1`) or `/responses` (OpenAI, with
+  `/v1`) is appended to; `--base-url=` clears it. `OTTO_SILO_ANTHROPIC_BASE_URL` and
+  `OTTO_SILO_OPENAI_BASE_URL` do the same. Subscriptions never use it.
+- `auth context PROVIDER[/MODEL] TOKENS|default`: the context window of a provider's
+  models or of one model (local and custom models nothing describes get 32,768).
 - `session mode ID auto|ask|ask-all`: durably switch a session's approval
   policy for subsequent tool calls. Existing calls keep their prepared decision.
 - `sessions [--all]`: list current-project sessions or every registered project,
@@ -29,7 +47,14 @@ start `otto-silo server --daemon` automatically when needed.
   by default; interactive mode answers approvals/questions and cancels on
   Ctrl-C. `--once` prints the snapshot and exits.
 - `session rename ID TITLE`, `session archive ID`, `session fork ID [--at-seq N]`,
-  `cancel ID`: session operations.
+  `cancel ID [--turn-only]`: session operations. `cancel` stops the turn, sub-agents,
+  background commands and services, and a `run` waiting on the session exits 130.
+  `--turn-only` leaves background commands and services running (a `run` following
+  the session still stops them when its turn is cancelled).
+- `session export ID FILE` / `session import FILE [--folder DIR]`: move a session to another
+  machine: its whole transcript (reasoning included), settings and attachments. The project's
+  files, usage, undo history and sub-agents are not in it. FILE holds the transcript in plain
+  text; an existing one is not replaced.
 - `session update ID [--model provider/model|model] [--agent NAME] [--effort default|none|minimal|low|medium|high|xhigh|max]`:
   change a session's model, agent or reasoning effort from its next model request
   (`default`: the agent's effort, else the model's).

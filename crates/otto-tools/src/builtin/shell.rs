@@ -124,8 +124,8 @@ impl Shell {
     pub fn with(host: Host) -> Self {
         let spec = spec(
             "shell",
-            "Run a command through $SHELL with the environment of the user's own terminal (their PATH; fallback /bin/sh -c) and return its exit code and output. For running programs: git, builds, tests, scripts. Not for working on files: read with read, look for text or files with search and glob, change files with the edit tools (they take absolute paths too, so also in another checkout or worktree) rather than sed -i, heredocs or python scripts; a script is right only for a mechanical change across many files. It starts in the working directory (or cwd): use paths relative to it and don't cd into it; to run elsewhere, pass cwd. Stdin is closed; interactive:true gives it a terminal's when it must ask on stdin (a y/N question): it then returns waiting_for_input with the screen and a job_id; answer with terminal_send to its block_id or let the user type. sudo and ssh passwords work without it. A command still running after 30 s moves to the background by itself: the call returns `Started <job_id>` and the result arrives as a message when it exits, starting a turn if you are idle. Use background:true to skip that wait when you know it takes long: test suites, builds, installs, deploys, and waiting for something (`gh run watch`, a loop polling until a server answers). Meanwhile do other work, or end your turn when nothing else is left; never wait for it with sleep, a polling loop or job, and don't run it again. The user can also detach a command. timeout_ms kills it after that long, in the background too (default: 30 minutes once moved to the background, none with background:true). What a command leaves running when it exits is stopped: no nohup or &. For tests, typechecks and lints set check: targeted for what covers your change (a file, a filter, one package), full for a whole suite; full ones wait their turn (two run at once on this machine), and one that already passed on exactly the same files, in any session, returns that result instead of running (rerun:true runs it). Not for commands whose effects or built files you need. Use terminal_open for what never exits on its own (dev servers, file watchers) or what you drive interactively. Long output keeps its head and tail; the full text goes to a file.",
-            json!({"command":{"type":"string"},"cwd":{"type":"string","description":"Relative to the working directory; default: the working directory"},"timeout_ms":{"type":"integer","minimum":1},"background":{"type":"boolean"},"interactive":{"type":"boolean","description":"Keep stdin open, for a command that asks on it"},"check":{"type":"string","enum":["targeted","full"],"description":"It is a check: only whether it passes matters"},"rerun":{"type":"boolean","description":"Run a check again though it passed on the same files"}}),
+            "Run a command through $SHELL with the environment of the user's own terminal (their PATH; fallback /bin/sh -c) and return its exit code and output. For running programs: git, builds, tests, scripts. Not for working on files: read with read, look for text or files with search and glob, change files with the edit tools (they take absolute paths too, so also in another checkout or worktree) rather than sed -i, heredocs or python scripts; a script is right only for a mechanical change across many files. It starts in the working directory (or cwd): use paths relative to it and don't cd into it; to run elsewhere, pass cwd. Stdin is closed; interactive:true gives it a terminal's when it must ask on stdin (a y/N question): it then returns waiting_for_input with the screen and a job_id; answer with terminal_send to its block_id or let the user type. sudo and ssh passwords work without it. A command still running after 30 s moves to the background by itself: the call returns `Started <job_id>` and the result arrives as a message when it exits, starting a turn if you are idle. Use background:true to skip that wait when you know it takes long: test suites, builds, installs, deploys, and waiting for something (`gh run watch`, a loop polling until a server answers). Meanwhile do other work, or end your turn when nothing else is left; never wait for it with sleep, a polling loop or job, and don't run it again. The user can also detach a command. timeout_ms kills it after that long, in the background too (default: 30 minutes once moved to the background, none with background:true). What a command leaves running when it exits is stopped: no nohup or &. For tests, typechecks and lints set check: targeted for what covers your change (a file, a filter, one package), full for a whole suite; full ones wait their turn (two run at once on this machine), and one that already passed on exactly the same files, in any session, returns that result instead of running (rerun:true runs it). Not for commands whose effects or built files you need. Use service:true for what never exits on its own (dev servers, file watchers). Long output keeps its head and tail; the full text goes to a file.",
+            json!({"command":{"type":"string"},"cwd":{"type":"string","description":"Relative to the working directory; default: the working directory"},"timeout_ms":{"type":"integer","minimum":1},"background":{"type":"boolean"},"service":{"type":"boolean","description":"It never exits by itself (a dev server, a watcher): it runs in the background until it is stopped, and nothing waits for it"},"interactive":{"type":"boolean","description":"Keep stdin open, for a command that asks on it"},"check":{"type":"string","enum":["targeted","full"],"description":"It is a check: only whether it passes matters"},"rerun":{"type":"boolean","description":"Run a check again though it passed on the same files"}}),
             &["command"],
             Effects::PROCESS,
         );
@@ -193,8 +193,12 @@ impl Tool for Shell {
     async fn call(&self, input: Value, cx: ToolCx) -> Result<ToolOutput, ToolError> {
         crate::policy::validate_prepared(&input, &cx)?;
         let command = string(&input, "command")?.to_owned();
+        let service = input.get("service").and_then(Value::as_bool).unwrap_or(false);
         let mut check = None;
         if let Some(kind) = Kind::of(&input)? {
+            if service {
+                return Err(ToolError::invalid("a check exits by itself: give check or service, not both"));
+            }
             let slot = if kind == Kind::Full { self.host.checks.slot() } else { None };
             let queued = kind == Kind::Full && slot.is_none();
             let mut begun = self.host.begin(&input, &command, &cx).await?;
@@ -216,7 +220,7 @@ impl Tool for Shell {
         if let Some(terminal) = &terminal {
             cx.progress(Some(format!("block:{}", terminal.id())), None);
         }
-        if input.get("background").and_then(Value::as_bool).unwrap_or(false) {
+        if service || input.get("background").and_then(Value::as_bool).unwrap_or(false) {
             // A full check gives its slot back some time.
             let explicit = input.get("timeout_ms").and_then(Value::as_u64).map(Duration::from_millis).or(full.then_some(CHECK_TIMEOUT));
             let block = terminal.as_ref().map(|t| t.id().to_owned());
@@ -230,14 +234,20 @@ impl Tool for Shell {
                 })
                 .await?;
             let mut metadata = json!({"job_id": id, "background": true});
+            if service {
+                self.host.jobs.mark_service(&id).await;
+                metadata["service"] = json!(true);
+            }
             let place = block.as_ref().map(|b| format!(" in block {b}")).unwrap_or_default();
             if let Some(block) = block {
                 metadata["block_id"] = json!(block);
             }
-            return Ok(hosted(
-                ToolOutput::text(format!("Started {id}{place}; its result arrives as a message when it exits.")).with_metadata(metadata),
-                &host,
-            ));
+            let text = if service {
+                format!("Started {id}{place}; it runs until it is stopped (job kill). A message arrives only if it exits by itself.")
+            } else {
+                format!("Started {id}{place}; its result arrives as a message when it exits.")
+            };
+            return Ok(hosted(ToolOutput::text(text).with_metadata(metadata), &host));
         }
         // Until it returns, the user can detach it (`Jobs::detach`): it runs on as a job.
         let detach = Detachable::new(&self.host.jobs, &cx);
@@ -349,6 +359,16 @@ pub struct Resumed {
     pub timeout: Option<Duration>,
     /// Report a prompt once (it was not `waiting_for_input` already).
     pub prompt: bool,
+    /// It was started with `service`.
+    pub service: bool,
+}
+/// What the description says about commands that never exit, and what it says where `terminal_open` is offered.
+const SERVICES: &str = "Use service:true for what never exits on its own (dev servers, file watchers).";
+const TERMINALS: &str = "Use terminal_open for what never exits on its own (dev servers, file watchers) or what you drive interactively.";
+/// The tool's `description` where `terminal_open` is offered too.
+#[must_use]
+pub fn with_terminals(description: &str) -> String {
+    description.replace(SERVICES, TERMINALS)
 }
 fn rerun(input: &Value) -> bool {
     input.get("rerun").and_then(Value::as_bool).unwrap_or(false)
@@ -418,7 +438,11 @@ impl Host {
         let Some(terminal) = terminals.attach(&job.block_id, &job.host, &cx).await else { return Ok(false) };
         let (watched, timeout, prompt) = (terminal.clone(), job.timeout, job.prompt);
         let work = move |cx: ToolCx, _| async move { watch(watched.as_ref(), &cx, timeout, prompt).await };
+        let id = job.job_id.clone();
         self.spawn(job.job_id, Some(job.started_at), job.command, cx, Some(terminal), work).await?;
+        if job.service {
+            self.jobs.mark_service(&id).await;
+        }
         Ok(true)
     }
     /// Register job `id` running `work`, whose result is delivered to the calling session when it ends.
@@ -887,7 +911,7 @@ async fn run(input: Value, cx: ToolCx, job: Option<Arc<Mutex<JobState>>>, opts: 
         result.metadata["exit_code"] = json!(status.code());
         if left_behind {
             result.content.push(OutputPart::Text {
-                text: "[it left a program running, which was stopped; run that with background:true or terminal_open]".into(),
+                text: "[it left a program running, which was stopped; run that with background:true, or service:true if it never exits]".into(),
             });
         }
         if let Some(check) = opts.check.filter(|_| status.success()) {

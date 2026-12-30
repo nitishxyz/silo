@@ -42,13 +42,20 @@ enum Command {
     },
     /// Watch a session; read-only unless --interactive.
     Attach(sessions::AttachArgs),
-    /// Rename, archive, fork or change the approval mode of a session.
+    /// Rename, archive, fork, export, import or change the approval mode of a session.
     Session {
         #[command(subcommand)]
         command: sessions::SessionCommand,
     },
-    /// Cancel a session's running turn.
-    Cancel { id: String },
+    /// Stop a session: its turn, sub-agents, background commands and services. A `run` waiting on it ends too.
+    Cancel {
+        id: String,
+        /// Only the turn and its sub-agents; background commands run on.
+        #[arg(long)]
+        turn_only: bool,
+    },
+    /// Answer a session's pending question.
+    Answer(sessions::AnswerArgs),
     /// Hand a stopped sub-agent back: its held report goes to the parent now.
     HandBack { id: String },
     /// Sign in, sign out, or inspect credentials.
@@ -88,13 +95,21 @@ enum AuthCommand {
         provider: String,
     },
     Status,
+    /// Set the context window of a provider's models, or of one model: `custom 200000`, `custom/my-model 131072`.
+    Context {
+        /// `provider` or `provider/model`.
+        model: String,
+        /// Tokens, or `default`.
+        tokens: String,
+    },
 }
 
 #[derive(Args)]
 struct LoginArgs {
     #[arg(value_parser = clap::builder::PossibleValuesParser::new(otto_llm::providers::IDS))]
     provider: Option<String>,
-    /// Endpoint of a local or custom provider (ollama, lmstudio, custom).
+    /// Endpoint of a local or custom provider (ollama, lmstudio, custom), or of a gateway
+    /// serving Anthropic's or OpenAI's own API (with an API key; empty clears it).
     #[arg(long)]
     base_url: Option<String>,
     /// Read a key without echo, or pass it explicitly (visible in shell history).
@@ -231,7 +246,8 @@ async fn run(cli: Cli, cancel: CancellationToken) -> Result<()> {
         Command::Sessions { all } => sessions::list(all).await,
         Command::Attach(args) => sessions::attach(args).await,
         Command::Session { command } => sessions::mutate(command).await,
-        Command::Cancel { id } => sessions::cancel(&id).await,
+        Command::Cancel { id, turn_only } => sessions::cancel(&id, turn_only).await,
+        Command::Answer(args) => sessions::answer(args).await,
         Command::HandBack { id } => sessions::hand_back(&id).await,
         Command::Auth { command } => auth::run(command, &providers).await,
         Command::Media { command } => media::run(command, &providers, home).await,

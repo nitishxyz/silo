@@ -103,12 +103,24 @@ pub(crate) fn granted(live: &Live, spec: &ToolSpec) -> bool {
     allowed(live, spec) || (spec.name == "load_tools" && spec.source == otto_tools::Source::Builtin)
 }
 
+/// Whether the session has `terminal_open` (Silo's; not in headless runs).
+pub(crate) fn has_terminals(live: &Live, all: &[Arc<dyn Tool>]) -> bool {
+    all.iter().any(|t| t.spec().name == "terminal_open" && granted(live, t.spec()))
+}
+
+/// `spec`'s description for `family`; the shell's names `terminal_open` only where there is one.
+pub(crate) fn description(spec: &ToolSpec, family: &str, terminals: bool) -> String {
+    let text = spec.presentation(family).and_then(|p| p.description.clone()).unwrap_or_else(|| spec.description.clone());
+    if terminals && spec.name == "shell" { otto_tools::builtin::shell::with_terminals(&text) } else { text }
+}
+
 pub(crate) async fn infos(cx: Arc<Context>) -> crate::Result<Vec<otto_proto::ToolInfo>> {
     let live = cx.live();
     let family = live.family();
     let mut all = available(&cx).await;
     let session = tools(cx.clone(), &all, &loaded(&cx).await?);
     all.extend(session);
+    let terminals = has_terminals(&live, &all);
     Ok(all
         .into_iter()
         .filter_map(|tool| {
@@ -119,7 +131,7 @@ pub(crate) async fn infos(cx: Arc<Context>) -> crate::Result<Vec<otto_proto::Too
             let presentation = spec.presentation(&family);
             Some(otto_proto::ToolInfo {
                 name: presentation.map_or_else(|| spec.name.clone(), |p| p.name.clone()),
-                description: presentation.and_then(|p| p.description.clone()).unwrap_or_else(|| spec.description.clone()),
+                description: description(spec, &family, terminals),
                 source: source(spec),
                 effects: effects(spec),
             })

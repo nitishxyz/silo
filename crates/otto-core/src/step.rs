@@ -670,6 +670,7 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
         tools.extend(cx.runtime.source_tools(&cx.live().project).await);
         let session_tools = crate::tools::tools(cx.clone(), &tools, &loaded);
         tools.extend(session_tools);
+        let terminals = crate::tools::has_terminals(&live, &tools);
         let mut defs = Vec::new();
         let mut lookup = std::collections::HashMap::new();
         let mut asynchronous = Vec::new();
@@ -688,7 +689,7 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
                 }
                 defs.push(ToolDef {
                     name: name.clone(),
-                    description: presentation.and_then(|p| p.description.clone()).unwrap_or_else(|| spec.description.clone()),
+                    description: crate::tools::description(spec, &family, terminals),
                     input_schema: presentation.and_then(|p| p.input_schema.clone()).unwrap_or_else(|| spec.input_schema.clone()),
                     kind,
                     defer_loading: false,

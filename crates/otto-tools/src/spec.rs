@@ -185,6 +185,8 @@ pub struct ToolCx {
 /// or starting a turn when it is idle.
 pub trait Mailbox: Send + Sync {
     fn deliver(&self, text: String);
+    /// Keep `text` in the transcript for the next turn, without starting one.
+    fn note(&self, _text: String) {}
 }
 
 impl ToolCx {

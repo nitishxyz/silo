@@ -136,6 +136,11 @@ pub(crate) async fn dispatch(state: &State, method: Method, sink: &Sink, subs: &
             let handle = runtime.fork(&session_id, seq).await.map_err(core_error)?;
             Ok(json!(runtime.with_plan(handle.view().await.map_err(core_error)?.info)))
         }
+        Method::SessionExport { session_id, path } => Ok(json!(runtime.export(&session_id, &path).await.map_err(core_error)?)),
+        Method::SessionImport { path, project_id } => {
+            let handle = runtime.import(&path, &project_id).await.map_err(core_error)?;
+            Ok(json!(runtime.with_plan(handle.view().await.map_err(core_error)?.info)))
+        }
         Method::SessionSetMode { session_id, approval_mode } => {
             runtime.set_approval_mode(&session_id, approval_mode).await.map_err(core_error)?;
             Ok(json!({}))
@@ -195,6 +200,8 @@ pub(crate) async fn dispatch(state: &State, method: Method, sink: &Sink, subs: &
             runtime.cancel(&session_id).await.map_err(core_error)?;
             Ok(json!({}))
         }
+        Method::SessionStop { session_id } => Ok(json!(runtime.stop_session(&session_id).await.map_err(core_error)?)),
+        Method::SessionWork { session_id } => Ok(json!(runtime.session_work(&session_id).await.map_err(core_error)?)),
         Method::SessionHandBack { session_id } => {
             runtime.hand_back(&session_id).await.map_err(core_error)?;
             Ok(json!({}))
@@ -212,6 +219,7 @@ pub(crate) async fn dispatch(state: &State, method: Method, sink: &Sink, subs: &
             runtime.kill_job(&session_id, &job_id).await.map_err(core_error)?;
             Ok(json!({}))
         }
+        Method::JobStop { session_id, services } => Ok(json!(runtime.stop_jobs(&session_id, services).await.map_err(core_error)?)),
         Method::ApprovalAnswer { session_id, approval_id, decision, note } => {
             runtime.answer_approval_with_note(&session_id, &approval_id, decision, note).await.map_err(core_error)?;
             Ok(json!({}))

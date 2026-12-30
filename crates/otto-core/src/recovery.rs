@@ -165,6 +165,7 @@ fn jobs_stopped(store: &mut Store, session: &str, calls: &[otto_store::ToolCall]
                 started_at: call.started_at,
                 timeout,
                 prompt: !waiting,
+                service: call.input["service"] == true,
             };
             orphans.push(Orphan { session: session.to_owned(), call_id: call.call_id.clone(), job });
             continue;

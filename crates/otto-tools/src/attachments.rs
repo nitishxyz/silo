@@ -160,6 +160,25 @@ pub fn list(dir: &Path) -> Vec<Attachment> {
     found.into_iter().map(|(_, a)| a).collect()
 }
 
+/// Whether `a` (read from a file someone gave) has a valid id and a plain file name.
+#[must_use]
+pub fn is_valid(a: &Attachment) -> bool {
+    is_id(&a.id) && clean_name(&a.name) == a.name
+}
+
+/// Store attachment `a` under its own id (an imported session's notes name it).
+///
+/// # Errors
+/// Invalid id or name, or the files cannot be written.
+pub fn restore(dir: &Path, a: &Attachment, bytes: &[u8]) -> std::io::Result<()> {
+    if !is_valid(a) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid attachment"));
+    }
+    create_dir(dir)?;
+    std::fs::write(data_path(dir, a), bytes)?;
+    write_meta(dir, &Attachment { size: bytes.len() as u64, ..a.clone() })
+}
+
 /// Copy the session folder `from` to `to` (a fork keeps its attachments).
 ///
 /// # Errors

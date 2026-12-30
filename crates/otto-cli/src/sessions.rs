@@ -2,10 +2,13 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use otto_client::{Connection, SessionCreateOptions, SessionFollower, SessionMirror};
 use otto_llm::Role;
-use otto_proto::{ApprovalDecision, Delivery, InputPart, Method, Part, QuestionAction, QuestionForm, SessionInfo, TurnStatus};
+use otto_proto::{
+    ApprovalDecision, Delivery, InputPart, Method, Part, QuestionAction, QuestionForm, SessionInfo, SessionStopped, SessionWork, TurnStatus,
+};
 use std::{
     collections::{HashMap, HashSet},
     io::{self, IsTerminal, Write},
+    time::{Duration, Instant},
 };
 
 #[derive(Args)]
@@ -25,8 +28,52 @@ pub struct RunArgs {
     pub json: bool,
     #[arg(long)]
     pub show_reasoning: bool,
+    /// Without a terminal, the model's questions: `wait` for `answer`, or `decline` them
+    /// (the default).
+    #[arg(long, default_value = "decline", value_parser = ["wait", "decline"])]
+    pub questions: String,
+    /// How long to wait for background commands and sub-agents after the last turn ended (`90s`, `30m`, `1h30m`);
+    /// what still runs then is stopped. Services (dev servers) are never waited for.
+    #[arg(long, default_value = "30m", value_parser = duration)]
+    pub background_wait: Duration,
     #[arg(allow_hyphen_values = true)]
     pub prompt: Vec<String>,
+}
+/// `90s`, `30m`, `1h30m`.
+fn duration(text: &str) -> std::result::Result<Duration, String> {
+    let invalid = || format!("{text:?} is not a duration such as 90s, 30m or 1h30m");
+    let (mut total, mut rest) = (0u64, text.trim());
+    if rest.is_empty() {
+        return Err(invalid());
+    }
+    while !rest.is_empty() {
+        let at = rest.find(|c: char| !c.is_ascii_digit()).ok_or_else(invalid)?;
+        let number: u64 = rest[..at].parse().map_err(|_| invalid())?;
+        let unit = match rest.as_bytes()[at] {
+            b's' => 1,
+            b'm' => 60,
+            b'h' => 3600,
+            _ => return Err(invalid()),
+        };
+        total = number.checked_mul(unit).and_then(|n| total.checked_add(n)).ok_or_else(invalid)?;
+        rest = &rest[at + 1..];
+    }
+    Ok(Duration::from_secs(total))
+}
+#[derive(Args)]
+pub struct AnswerArgs {
+    pub session: String,
+    /// The question's id; not needed when only one is pending.
+    #[arg(long)]
+    pub question: Option<String>,
+    /// Decline the question instead of answering it.
+    #[arg(long, conflicts_with_all = ["content", "text"])]
+    pub decline: bool,
+    /// An MCP server's form: its fields as a JSON object.
+    #[arg(long, conflicts_with = "text")]
+    pub content: Option<String>,
+    #[arg(allow_hyphen_values = true)]
+    pub text: Vec<String>,
 }
 #[derive(Args)]
 pub struct AttachArgs {
@@ -73,6 +120,14 @@ pub enum SessionCommand {
         #[arg(long)]
         at_seq: Option<i64>,
     },
+    /// Write a session (transcript, settings, attachments) to a new file, to import on another machine.
+    Export { id: String, file: std::path::PathBuf },
+    /// Continue an exported session here, in the current project or --folder's.
+    Import {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        folder: Option<std::path::PathBuf>,
+    },
 }
 fn approval_mode(value: &str) -> otto_proto::ApprovalMode {
     match value {
@@ -82,7 +137,10 @@ fn approval_mode(value: &str) -> otto_proto::ApprovalMode {
     }
 }
 async fn project(connection: &Connection) -> Result<otto_proto::ProjectInfo> {
-    let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
+    project_of(connection, &std::env::current_dir()?).await
+}
+async fn project_of(connection: &Connection, folder: &std::path::Path) -> Result<otto_proto::ProjectInfo> {
+    let cwd = folder.to_string_lossy().into_owned();
     Ok(connection.call_typed(Method::ProjectOpen { root: String::new(), cwd: Some(cwd) }).await?)
 }
 pub async fn list(all: bool) -> Result<()> {
@@ -111,12 +169,178 @@ pub async fn mutate(command: SessionCommand) -> Result<()> {
         }
         SessionCommand::Archive { id } => Method::SessionArchive { session_id: id },
         SessionCommand::Fork { id, at_seq } => Method::SessionFork { session_id: id, at_seq },
+        SessionCommand::Export { id, file } => {
+            Method::SessionExport { session_id: id, path: std::path::absolute(file)?.to_string_lossy().into_owned() }
+        }
+        SessionCommand::Import { file, folder } => {
+            let folder = folder.map_or_else(std::env::current_dir, std::path::absolute)?;
+            if !folder.is_dir() {
+                bail!("{} is not a folder", folder.display());
+            }
+            let c = crate::daemon::connect().await?;
+            let path = std::path::absolute(file)?.to_string_lossy().into_owned();
+            Method::SessionImport { path, project_id: project_of(&c, &folder).await?.id }
+        }
     };
     println!("{}", crate::daemon::connect().await?.call(method).await?);
     Ok(())
 }
-pub async fn cancel(id: &str) -> Result<()> {
-    crate::daemon::connect().await?.cancel(id).await?;
+pub async fn cancel(id: &str, turn_only: bool) -> Result<()> {
+    let c = crate::daemon::connect().await?;
+    if turn_only {
+        c.cancel(id).await?;
+    } else {
+        print_stopped("Stopped:", &c.stop_session(id).await?);
+    }
+    Ok(())
+}
+fn print_stopped(title: &str, stopped: &SessionStopped) {
+    if stopped.jobs.is_empty() && stopped.subagents.is_empty() {
+        return;
+    }
+    eprintln!("\n{title}");
+    for child in &stopped.subagents {
+        eprintln!("  sub-agent {}  {}", child.id, child.title);
+    }
+    for job in &stopped.jobs {
+        eprintln!("  {}  {}", job.job_id, job.command);
+    }
+}
+pub async fn answer(args: AnswerArgs) -> Result<()> {
+    let c = crate::daemon::connect().await?;
+    let pending = c.session_view(&args.session).await?.pending_questions;
+    let question = match &args.question {
+        Some(id) => pending.iter().find(|q| q.question_id == *id).ok_or_else(|| anyhow::anyhow!("no pending question {id}"))?,
+        None => match pending.as_slice() {
+            [] => bail!("no pending question"),
+            [question] => question,
+            many => {
+                let list = many.iter().map(|q| format!("  {}  {}", q.question_id, q.question)).collect::<Vec<_>>().join("\n");
+                bail!("several questions are pending; pass --question ID:\n{list}");
+            }
+        },
+    };
+    let text = args.text.join(" ");
+    let content = args.content.as_deref().map(serde_json::from_str).transpose()?;
+    let action = if args.decline { QuestionAction::Decline } else { QuestionAction::Accept };
+    if !args.decline {
+        match &question.form {
+            Some(form) if content.is_none() && !form.fields.is_empty() => bail!("this question is a form; pass --content JSON or --decline"),
+            None if text.trim().is_empty() => bail!("provide an answer or --decline"),
+            _ => {}
+        }
+    }
+    c.question_reply(&args.session, &question.question_id, action, text, content).await?;
+    Ok(())
+}
+/// Ctrl-C, or SIGTERM from whoever started this process. From `new` on, neither ends it by itself.
+struct Stop {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+impl Stop {
+    fn new() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self { interrupt: signal(SignalKind::interrupt())?, terminate: signal(SignalKind::terminate())? })
+    }
+    async fn requested(&mut self) {
+        tokio::select! { _ = self.interrupt.recv() => {}, _ = self.terminate.recv() => {} }
+    }
+}
+/// What a finished turn of `run` still waits for.
+struct Background {
+    limit: Duration,
+    /// How often the session had been stopped when the run began: once more ends it.
+    stops: u64,
+    /// Sub-agents' open questions, since when.
+    asked: HashMap<String, Instant>,
+    /// The last turn that ended, and when.
+    ended: Option<(i64, Instant)>,
+}
+impl Background {
+    /// How long the main agent, idle again, leaves a sub-agent's question before the run answers it.
+    const ASKED: Duration = Duration::from_secs(2);
+
+    /// What is left of the limit, counted from the end of `turn`.
+    fn left(&mut self, turn: i64) -> Duration {
+        let ended = match self.ended {
+            Some((last, at)) if last == turn => at,
+            _ => self.ended.insert((turn, Instant::now())).1,
+        };
+        self.limit.saturating_sub(ended.elapsed())
+    }
+}
+/// Decide `approval` of session `id`: by `--approve auto`, on the terminal, or denied without one.
+async fn decide(c: &Connection, id: &str, approval: &otto_proto::PendingApproval, approve: &str) -> Result<()> {
+    let (decision, note) = if approve == "auto" {
+        (ApprovalDecision::Allow, None)
+    } else if io::stdin().is_terminal() {
+        approval_reply(&crate::prompt(&format!("{} [y/n/a=always; optional ': note']", approval.summary), false).await?)
+    } else {
+        eprintln!("Denied {}: approval requires a TTY; use --approve auto to allow", approval.tool);
+        (ApprovalDecision::Deny, None)
+    };
+    c.approval_answer(id, &approval.approval_id, decision, note).await?;
+    Ok(())
+}
+/// Answer `question` of session `id` on the terminal; without one, leave it open for `answer` (`wait`) or decline it.
+async fn reply(c: &Connection, id: &str, question: &otto_proto::PendingQuestion, wait: bool) -> Result<()> {
+    if wait && !io::stdin().is_terminal() {
+        eprintln!("Waiting for an answer: {}\nAnswer with `otto-silo answer {id} --question {} TEXT`", question.question, question.question_id);
+        return Ok(());
+    }
+    if let Some(form) = &question.form {
+        let server = question.server.as_deref().unwrap_or("An MCP server");
+        let (action, content) = if io::stdin().is_terminal() {
+            fill_form(server, &question.question, form).await?
+        } else {
+            eprintln!("Declined {server}'s question (answering needs a TTY): {}", question.question);
+            (QuestionAction::Decline, None)
+        };
+        c.question_reply(id, &question.question_id, action, String::new(), content).await?;
+        return Ok(());
+    }
+    let answer = if io::stdin().is_terminal() {
+        crate::prompt(&format!("{} {}", question.question, question.options.join(" / ")), false).await?
+    } else {
+        eprintln!("Cannot answer question without a TTY: {}", question.question);
+        "No interactive user is available.".into()
+    };
+    c.question_answer(id, &question.question_id, answer).await?;
+    Ok(())
+}
+/// Answer what sub-agents wait for once the main agent is idle, as the run answers its own: approvals only a user
+/// can give, and questions the main agent was told of and left open.
+async fn unblock(
+    c: &Connection,
+    work: &SessionWork,
+    background: &mut Background,
+    answered: &mut HashSet<String>,
+    approve: &str,
+    wait: bool,
+) -> Result<()> {
+    if work.busy {
+        return Ok(());
+    }
+    for child in work.subagents.iter().filter(|s| s.status == otto_proto::SessionStatus::WaitingApproval) {
+        let view = c.session_view(&child.id).await?;
+        for approval in &view.pending_approvals {
+            if answered.insert(approval.approval_id.clone())
+                && let Err(error) = decide(c, &child.id, approval, approve).await
+            {
+                eprintln!("Sub-agent {}: {error}", child.id);
+            }
+        }
+        for question in &view.pending_questions {
+            let since = background.asked.entry(question.question_id.clone()).or_insert_with(Instant::now);
+            if since.elapsed() >= Background::ASKED
+                && answered.insert(question.question_id.clone())
+                && let Err(error) = reply(c, &child.id, question, wait).await
+            {
+                eprintln!("Sub-agent {}: {error}", child.id);
+            }
+        }
+    }
     Ok(())
 }
 pub async fn hand_back(id: &str) -> Result<()> {
@@ -178,19 +402,32 @@ pub async fn run(args: RunArgs) -> Result<()> {
     let events = c.events();
     let mut renderer = Renderer::default();
     renderer.seed(&follower.current().mirror);
+    let stops = c.session_work(&session.id).await?.stops;
+    let background = Background { limit: args.background_wait, stops, asked: HashMap::new(), ended: None };
+    // Before the prompt: a stop from here on cancels the turn it starts.
+    let mut stop = Stop::new()?;
     c.prompt(&session.id, vec![InputPart::Text { text }], Delivery::Queue).await?;
+    let wait = args.questions == "wait";
     let watch = watch(
         &c,
         &session,
         follower,
         events,
         renderer,
-        Watch { json: args.json, reasoning: args.show_reasoning, interactive: true, approve: args.approve, stop_after: Some(baseline), once: false },
+        Watch {
+            json: args.json,
+            reasoning: args.show_reasoning,
+            interactive: true,
+            approve: args.approve,
+            wait,
+            stop_after: Some((baseline, background)),
+            once: false,
+        },
     );
     tokio::select! {
         result = watch => result,
-        _ = tokio::signal::ctrl_c() => {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), c.cancel(&session.id)).await;
+        () = stop.requested() => {
+            let _ = tokio::time::timeout(Duration::from_secs(12), c.stop_session(&session.id)).await;
             Err(otto_llm::LlmError::new(otto_llm::ErrorClass::Cancelled, "interrupted").into())
         }
     }
@@ -200,9 +437,10 @@ pub async fn attach(args: AttachArgs) -> Result<()> {
     let events = c.events();
     let follower = SessionFollower::new(c.clone(), &args.session).await?;
     let session = follower.current().mirror.info;
+    let mut stop = Stop::new()?;
     tokio::select! {
-        result = watch(&c, &session, follower, events, Renderer::default(), Watch { json: args.json, reasoning: args.show_reasoning, interactive: args.interactive, approve: "ask".into(), stop_after: None, once: args.once }) => result,
-        _ = tokio::signal::ctrl_c() => {
+        result = watch(&c, &session, follower, events, Renderer::default(), Watch { json: args.json, reasoning: args.show_reasoning, interactive: args.interactive, approve: "ask".into(), wait: false, stop_after: None, once: args.once }) => result,
+        () = stop.requested() => {
             if args.interactive { let _ = c.cancel(&session.id).await; }
             Err(otto_llm::LlmError::new(otto_llm::ErrorClass::Cancelled, "interrupted").into())
         }
@@ -213,7 +451,10 @@ struct Watch {
     reasoning: bool,
     interactive: bool,
     approve: String,
-    stop_after: Option<i64>,
+    /// Without a terminal, leave questions open for `answer`.
+    wait: bool,
+    /// End with the first turn after this seq, and what it leaves in the background.
+    stop_after: Option<(i64, Background)>,
     once: bool,
 }
 async fn watch(
@@ -222,7 +463,7 @@ async fn watch(
     follower: SessionFollower,
     mut events: otto_client::Events,
     mut renderer: Renderer,
-    options: Watch,
+    mut options: Watch,
 ) -> Result<()> {
     let mut changes = follower.changes();
     let mut answered = HashSet::new();
@@ -247,60 +488,72 @@ async fn watch(
                 if !answered.insert(approval.approval_id.clone()) {
                     continue;
                 }
-                let (decision, note) = if options.approve == "auto" {
-                    (ApprovalDecision::Allow, None)
-                } else if io::stdin().is_terminal() {
-                    approval_reply(&crate::prompt(&format!("{} [y/n/a=always; optional ': note']", approval.summary), false).await?)
-                } else {
-                    eprintln!("Denied {}: approval requires a TTY; use --approve auto to allow", approval.tool);
-                    (ApprovalDecision::Deny, None)
-                };
-                c.approval_answer(&session.id, &approval.approval_id, decision, note).await?;
+                decide(c, &session.id, approval, &options.approve).await?;
             }
             for question in &state.mirror.pending_questions {
                 if !answered.insert(question.question_id.clone()) {
                     continue;
                 }
-                if let Some(form) = &question.form {
-                    let server = question.server.as_deref().unwrap_or("An MCP server");
-                    let (action, content) = if io::stdin().is_terminal() {
-                        fill_form(server, &question.question, form).await?
-                    } else {
-                        eprintln!("Declined {server}'s question (answering needs a TTY): {}", question.question);
-                        (QuestionAction::Decline, None)
-                    };
-                    c.question_reply(&session.id, &question.question_id, action, String::new(), content).await?;
-                    continue;
-                }
-                let answer = if io::stdin().is_terminal() {
-                    crate::prompt(&format!("{} {}", question.question, question.options.join(" / ")), false).await?
-                } else {
-                    eprintln!("Cannot answer question without a TTY: {}", question.question);
-                    "No interactive user is available.".into()
-                };
-                c.question_answer(&session.id, &question.question_id, answer).await?;
+                reply(c, &session.id, question, options.wait).await?;
             }
         }
-        if let Some(baseline) = options.stop_after
-            && state.mirror.last_seq > baseline
-            && let Some((_, status)) = state.mirror.turn
+        if let Some((baseline, background)) = &mut options.stop_after
+            && state.mirror.last_seq > *baseline
+            && let Some((turn, status)) = state.mirror.turn
             && status != TurnStatus::Running
         {
-            // Background commands still run: their results start the turn that finishes the work.
-            if status == TurnStatus::Done && c.jobs(&session.id).await.is_ok_and(|jobs| jobs.iter().any(|j| !j.completed)) {
-                if !waiting {
-                    eprintln!("\nWaiting for background commands…");
+            // Background commands and sub-agents still work: their reports start the turn that finishes the job.
+            let work = if status == TurnStatus::Done { c.session_work(&session.id).await.unwrap_or_default() } else { SessionWork::default() };
+            // Someone stopped the session (`cancel`).
+            let status = if work.stops > background.stops { TurnStatus::Cancelled } else { status };
+            let outside = !work.jobs.is_empty() || !work.subagents.is_empty();
+            let pending = status == TurnStatus::Done && (work.busy || outside || state.mirror.last_seq < work.last_seq);
+            let left = background.left(turn);
+            if pending && !left.is_zero() {
+                if outside && !waiting {
+                    let what = match (work.jobs.is_empty(), work.subagents.is_empty()) {
+                        (false, false) => "background commands and sub-agents",
+                        (true, _) => "sub-agents",
+                        _ => "background commands",
+                    };
+                    eprintln!("\nWaiting for {what}…");
+                    waiting = true;
                 }
-                waiting = true;
+                unblock(c, &work, background, &mut answered, &options.approve, options.wait).await?;
+                // Otherwise the next turn is about to start, or the last one's end to arrive.
+                let poll = Duration::from_millis(if outside { 1000 } else { 50 });
                 tokio::select! {
                     changed = changes.changed() => { changed?; },
                     event = events.recv(), if options.json => { print_wire(&event??, &session.id)?; },
+                    () = tokio::time::sleep(left.min(poll)) => {},
                 }
                 continue;
+            }
+            // Nothing outlives the run: its services, or all that runs when the wait ran out or the turn failed.
+            let stopped = if status == TurnStatus::Done && !pending {
+                c.stop_jobs(&session.id, true).await.map(|jobs| SessionStopped { jobs, subagents: vec![] })
+            } else {
+                c.stop_session(&session.id).await
+            };
+            let stopped = stopped.unwrap_or_else(|error| {
+                eprintln!("Background work not stopped: {error}");
+                SessionStopped::default()
+            });
+            let limit = pending && !(stopped.jobs.is_empty() && stopped.subagents.is_empty());
+            if limit {
+                print_stopped(&format!("Stopped after waiting {}s:", background.limit.as_secs()), &stopped);
+            } else {
+                print_stopped("Stopped with the run:", &stopped);
             }
             if options.json {
                 while let Ok(Ok(message)) = events.try_recv() {
                     print_wire(&message, &session.id)?;
+                }
+                if limit {
+                    // From this command, not the session's journal: without a seq, and marked `live` as all such lines are.
+                    let subagents: Vec<_> = stopped.subagents.iter().map(|s| serde_json::json!({"session_id": s.id, "title": s.title})).collect();
+                    let data = serde_json::json!({"wait_seconds": background.limit.as_secs(), "jobs": stopped.jobs, "subagents": subagents});
+                    println!("{}", serde_json::json!({"live": true, "session_id": session.id, "event": "background.stopped", "data": data}));
                 }
             }
             if !options.json {
@@ -396,6 +649,14 @@ fn approval_reply(reply: &str) -> (ApprovalDecision, Option<String>) {
     (decision, note.filter(|note| !note.is_empty()).map(str::to_owned))
 }
 
+#[test]
+fn durations() {
+    assert_eq!(duration("1h30m"), Ok(Duration::from_secs(5400)));
+    assert_eq!(duration("0s"), Ok(Duration::ZERO));
+    for bad in ["", "30", "m", "5d", "1h30", "-1s", "99999999999999999999h"] {
+        assert!(duration(bad).is_err(), "{bad}");
+    }
+}
 #[test]
 fn approval_notes() {
     assert_eq!(approval_reply("n: unsafe path"), (ApprovalDecision::Deny, Some("unsafe path".into())));

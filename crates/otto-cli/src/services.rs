@@ -180,6 +180,13 @@ impl AuthService for Services {
             }
             // Written to <state>/providers.json, where provider resolution reads it.
             if let Some(url) = &base_url {
+                if mode == AuthMode::Subscription {
+                    return Err(RpcError::bad_request("base_url needs an API key; subscriptions always use the provider's own address"));
+                }
+                let keyless = otto_llm::compat::dialect(&provider).is_some_and(|d| !d.key_required);
+                if !keyless && api_key.as_deref().is_none_or(str::is_empty) {
+                    return Err(RpcError::bad_request(format!("{provider} needs an API key")));
+                }
                 self.providers.set_base_url(&provider, Some(url)).map_err(rpc)?;
             }
             let mode = match mode {
@@ -281,14 +288,22 @@ impl AuthService for Services {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn login_base_url_persists_for_local_providers_only() {
+    async fn login_base_url_persists_for_local_providers_and_gateways() {
         let dir = tempfile::tempdir().unwrap();
         let services = Services::new(Providers::new(dir.path().join("auth"), dir.path().into()).unwrap()).unwrap();
         let url = "http://127.0.0.1:9";
         services.login("custom".into(), AuthMode::ApiKey, Some("k".into()), false, Some(url.into()), false).await.unwrap();
         assert!(std::fs::read_to_string(dir.path().join("providers.json")).unwrap().contains(url));
         assert!(services.statuses().unwrap().iter().any(|s| s.provider == "custom" && s.base_url.as_deref() == Some(url)));
-        assert!(services.login("openai".into(), AuthMode::ApiKey, Some("k".into()), false, Some(url.into()), false).await.is_err());
+        // A gateway for OpenAI's own API: with a key only. Other providers have a fixed address.
+        for (provider, mode, key) in
+            [("google", AuthMode::ApiKey, Some("k")), ("openai", AuthMode::ApiKey, None), ("openai", AuthMode::Subscription, None)]
+        {
+            assert!(services.login(provider.into(), mode, key.map(Into::into), false, Some(url.into()), false).await.is_err());
+        }
+        assert!(services.statuses().unwrap().iter().all(|s| s.provider != "openai" || s.base_url.is_none()));
+        services.login("openai".into(), AuthMode::ApiKey, Some("k".into()), false, Some(url.into()), false).await.unwrap();
+        assert!(services.statuses().unwrap().iter().any(|s| s.provider == "openai" && s.base_url.as_deref() == Some(url)));
         // A local server needs no key; with none answering it stays signed out.
         let LoginResult::SignedIn { auth } = services.login("ollama".into(), AuthMode::ApiKey, None, false, Some(url.into()), false).await.unwrap()
         else {

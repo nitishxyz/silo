@@ -180,6 +180,12 @@ pub enum Method {
     SessionUnsubscribe { session_id: SessionId },
     #[serde(rename = "session.fork")]
     SessionFork { session_id: SessionId, at_seq: Option<i64> },
+    /// Write the session's transcript, settings and attachments to a new file at `path` (absolute, on the server's host).
+    #[serde(rename = "session.export")]
+    SessionExport { session_id: SessionId, path: String },
+    /// Create a session in `project_id` from a file `session.export` wrote (absolute, on the server's host).
+    #[serde(rename = "session.import")]
+    SessionImport { path: String, project_id: String },
     #[serde(rename = "session.rename")]
     SessionRename { session_id: SessionId, title: String },
     /// Change the provider, model, agent, effort or folder; given fields only, from the next model request.
@@ -245,6 +251,13 @@ pub enum Method {
     SessionQueueUpdate { session_id: SessionId, input_id: String, delivery: Delivery },
     #[serde(rename = "session.cancel")]
     SessionCancel { session_id: SessionId },
+    /// Cancel the turn and stop the session's sub-agents, background commands and services, without starting a
+    /// turn; answers once they ended. A client waiting on `session.work` sees `stops` go up.
+    #[serde(rename = "session.stop")]
+    SessionStop { session_id: SessionId },
+    /// What the session still has under way beyond a finished turn.
+    #[serde(rename = "session.work")]
+    SessionWork { session_id: SessionId },
     /// Send a stopped sub-agent's held report to its parent now (`SessionInfo.report_held`).
     #[serde(rename = "session.hand_back")]
     SessionHandBack { session_id: SessionId },
@@ -260,6 +273,14 @@ pub enum Method {
     /// Stop one of the session's jobs; its report says it was stopped.
     #[serde(rename = "job.kill")]
     JobKill { session_id: SessionId, job_id: String },
+    /// Stop the running jobs of the session and its sub-agents, with `services` only those, and wait for them to end.
+    /// Returns them. Unlike `job.kill`, their reports go into the transcript without starting a turn.
+    #[serde(rename = "job.stop")]
+    JobStop {
+        session_id: SessionId,
+        #[serde(default)]
+        services: bool,
+    },
     #[serde(rename = "approval.answer")]
     ApprovalAnswer { session_id: SessionId, approval_id: String, decision: ApprovalDecision, note: Option<String> },
     /// `action` and `content` answer a question with a `form`: `accept` with the fields' values
@@ -550,6 +571,8 @@ pub const METHODS: &[(&str, &str)] = &[
     ("session.subscribe", "Replay events after a sequence, then receive live events."),
     ("session.unsubscribe", "Stop receiving this session's events."),
     ("session.fork", "Fork a session at a durable sequence boundary."),
+    ("session.export", "Write a session (transcript, settings, attachments) to a file on the server's host."),
+    ("session.import", "Create a session from an exported file."),
     ("session.rename", "Change a session title."),
     ("session.update", "Change a session's provider, model, agent, reasoning effort or folder from its next model request."),
     ("session.set_mode", "Change approval mode for subsequent tool calls."),
@@ -560,11 +583,14 @@ pub const METHODS: &[(&str, &str)] = &[
     ("session.queue_remove", "Withdraw a queued input or a pending steer."),
     ("session.queue_update", "Change a pending input's delivery: steer, queue, or interrupt."),
     ("session.cancel", "Cancel the current turn and its children."),
+    ("session.stop", "Cancel the turn and stop the session's sub-agents, background commands and services."),
+    ("session.work", "What the session still has under way: a turn, sub-agents, background commands."),
     ("session.hand_back", "Hand a stopped sub-agent back: its held report goes to the parent now."),
     ("session.compact", "Compact session history."),
     ("shell.detach", "Detach a running shell or media generation call: it returns now and its work runs on as a background job."),
     ("job.list", "List a session's background jobs (shell commands, media generations)."),
     ("job.kill", "Stop a session's background job."),
+    ("job.stop", "Stop a session's background jobs, or only its services, without starting a turn."),
     ("approval.answer", "Resolve a pending tool approval."),
     ("question.answer", "Answer a pending question."),
     ("model.list", "List available provider models."),
@@ -662,6 +688,36 @@ pub struct MethodDescription {
 pub struct Subscribed {
     pub session_id: SessionId,
     pub seq: i64,
+}
+
+/// What a session still has under way (`session.work`). With nothing left, no turn starts by itself any more.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SessionWork {
+    /// A turn runs or is about to start (an input or a report waits).
+    pub busy: bool,
+    /// Running background jobs of the session and its sub-agents, without services.
+    pub jobs: Vec<JobInfo>,
+    /// Sub-agents that work, or wait for an approval or an answer (`status`).
+    pub subagents: Vec<SessionInfo>,
+    /// How often the session was stopped (`session.stop`) since the server started.
+    pub stops: u64,
+    /// The session's last event: a client behind it has not seen everything yet.
+    pub last_seq: i64,
+}
+
+/// What `session.stop` ended.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SessionStopped {
+    pub jobs: Vec<JobInfo>,
+    pub subagents: Vec<SessionInfo>,
+}
+
+/// What `session.export` wrote.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SessionExported {
+    pub path: String,
+    pub items: u64,
+    pub attachments: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

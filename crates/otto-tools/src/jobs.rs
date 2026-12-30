@@ -15,6 +15,8 @@ use tokio_util::sync::CancellationToken;
 
 pub const MAX_JOBS: usize = 64;
 const JOB_TTL: Duration = Duration::from_secs(300);
+/// How long [`Jobs::stop`] waits for what it stopped to end.
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum JobKind {
@@ -67,6 +69,8 @@ pub struct JobInfo {
     pub completed: bool,
     /// Its latest progress message (`Generating with xAI… 40 %, 12 s`).
     pub progress: Option<String>,
+    /// It never exits by itself (a dev server, a watcher): nothing waits for it.
+    pub service: bool,
 }
 pub struct JobState {
     pub(crate) cancel: CancellationToken,
@@ -80,6 +84,9 @@ pub struct JobState {
     block: Option<String>,
     started_at: i64,
     pub(crate) progress: Latest,
+    service: bool,
+    /// Stopped by [`Jobs::stop`]: its report is noted, without waking the session.
+    quiet: bool,
 }
 impl JobState {
     pub(crate) fn new(cancel: CancellationToken, label: &str, kind: JobKind, cx: &ToolCx, block: Option<String>) -> Self {
@@ -96,11 +103,26 @@ impl JobState {
             block,
             started_at,
             progress: Latest::default(),
+            service: false,
+            quiet: false,
         }
     }
     /// The terminal block it runs in, known once it starts (a queued check).
     pub(crate) fn set_block(&mut self, block: &str) {
         self.block = Some(block.to_owned());
+    }
+    fn info(&self, id: String) -> JobInfo {
+        JobInfo {
+            job_id: id,
+            kind: self.kind,
+            command: self.label.clone(),
+            call_id: self.call_id.clone(),
+            block_id: self.block.clone(),
+            started_at: self.started_at,
+            completed: self.result.is_some(),
+            progress: self.progress(),
+            service: self.service,
+        }
     }
     /// Its latest progress message.
     pub(crate) fn progress(&self) -> Option<String> {
@@ -117,6 +139,42 @@ impl Jobs {
             }
         }
     }
+    /// Stop the running jobs of `sessions` (with `services`, only those) and wait for them to end: which they were.
+    /// Their reports are noted ([`crate::Mailbox::note`]): they start no turn.
+    pub async fn stop(&self, sessions: &[String], services: bool) -> Vec<JobInfo> {
+        let jobs: Vec<(String, Arc<Mutex<JobState>>)> = self.jobs.lock().await.iter().map(|(id, j)| (id.clone(), j.clone())).collect();
+        let (mut stopped, mut ending) = (Vec::new(), Vec::new());
+        for (id, job) in jobs {
+            let mut state = job.lock().await;
+            let ours = state.session.as_ref().is_some_and(|s| sessions.contains(s));
+            if ours && state.result.is_none() && (state.service || !services) {
+                state.quiet = true;
+                state.cancel.cancel();
+                stopped.push(state.info(id));
+                drop(state);
+                ending.push(job);
+            }
+        }
+        let ended = async {
+            for job in ending {
+                while job.lock().await.result.is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        if tokio::time::timeout(STOP_WAIT, ended).await.is_err() {
+            tracing::warn!("stopped background jobs are still ending");
+        }
+        stopped.sort_by_key(|j| j.started_at);
+        stopped
+    }
+    /// Job `id` never exits by itself.
+    pub(crate) async fn mark_service(&self, id: &str) {
+        let job = self.jobs.lock().await.get(id).cloned();
+        if let Some(job) = job {
+            job.lock().await.service = true;
+        }
+    }
     /// Detach `session`'s running foreground call `call_id` (a shell command, a generation): the call returns at
     /// once and its work runs on as a background job. `false` when no such call runs (it ended, or can't detach).
     pub fn detach(&self, session: &str, call_id: &str) -> bool {
@@ -130,16 +188,7 @@ impl Jobs {
         for (id, job) in jobs {
             let job = job.lock().await;
             if job.session.as_deref() == Some(session) {
-                listed.push(JobInfo {
-                    job_id: id,
-                    kind: job.kind,
-                    command: job.label.clone(),
-                    call_id: job.call_id.clone(),
-                    block_id: job.block.clone(),
-                    started_at: job.started_at,
-                    completed: job.result.is_some(),
-                    progress: job.progress(),
-                });
+                listed.push(job.info(id));
             }
         }
         listed.sort_by_key(|j| j.started_at);
@@ -369,8 +418,10 @@ pub(crate) async fn finish(
     result: Result<ToolOutput, ToolError>,
     report: Report,
 ) {
+    let quiet = job.lock().await.quiet;
     if let Some(mailbox) = mailbox {
-        mailbox.deliver(report(&id, &result));
+        let report = report(&id, &result);
+        if quiet { mailbox.note(report) } else { mailbox.deliver(report) }
     }
     {
         let mut state = job.lock().await;
@@ -438,6 +489,20 @@ mod tests {
         assert!(!jobs.kill("other", &id).await);
         assert!(jobs.kill("ses", &id).await);
         assert_eq!(delivered(&mail).await, format!("{id} media: Cancelled"));
+        // `stop` ends them without waking the session: services only, or all of its jobs.
+        let work = |cx: ToolCx| async move {
+            cx.cancel.cancelled().await;
+            Ok(ToolOutput::text("stopped"))
+        };
+        let build = jobs.start("build".into(), JobKind::Shell, cx(&mail), work, said("shell")).await.unwrap();
+        let server = jobs.start("serve".into(), JobKind::Shell, cx(&mail), work, said("shell")).await.unwrap();
+        jobs.mark_service(&server).await;
+        let ids = |stopped: Vec<JobInfo>| stopped.into_iter().map(|j| (j.job_id, j.service)).collect::<Vec<_>>();
+        assert!(jobs.stop(&["other".into()], false).await.is_empty());
+        assert_eq!(ids(jobs.stop(&["ses".into()], true).await), [(server, true)]);
+        assert_eq!(ids(jobs.stop(&["ses".into()], false).await), [(build, false)]);
+        assert!(jobs.list("ses").await.iter().all(|j| j.completed));
+        assert!(mail.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

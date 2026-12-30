@@ -26,6 +26,8 @@ pub(crate) enum Command {
     /// A durable outbox entry is waiting: deliver it at the next step boundary,
     /// or start a turn when idle.
     Wake,
+    /// Add a system item once no turn runs, without starting one.
+    Note(String),
     QueueRemove(String, oneshot::Sender<Result<()>>),
     QueueUpdate(String, Delivery, oneshot::Sender<Result<()>>),
     /// `true`: only while the title is still empty (automatic titles).
@@ -402,6 +404,8 @@ async fn actor(
     let mut cancel = CancellationToken::new();
     let mut turn = cx.row.last_seq;
     let mut wake_pending = false;
+    // Noted while a turn ran: its calls' results come first.
+    let mut notes: Vec<String> = vec![];
     let mut finished_event = None;
     let mut archived = cx.row.archived;
     let mut titled = false;
@@ -441,6 +445,7 @@ async fn actor(
                 active=None;state.approvals.clear();state.questions.clear();state.halt=None;state.after_tools.clear();
                 // TurnFinished goes out before a held report's SessionChanged, which comes after it in the log.
                 if let Some(event)=finished_event.take(){let _=cx.events.send(event);}
+                for text in notes.drain(..){note(&cx,text,turn).await;}
                 if subagent{crate::subagents::turn_ended(&cx,turn,cancel.is_cancelled(),std::mem::take(&mut user_stopped)).await;}
                 // Steers the turn never reached run next, after any interrupt that ended it.
                 let at=state.queue.iter().take_while(|q|q.delivery==Delivery::Interrupt).count();let leftover:Vec<_>=state.native.drain(..).chain(state.steer.drain(..)).collect();for (i,input) in leftover.into_iter().enumerate(){state.queue.insert(at+i,input);}
@@ -492,6 +497,7 @@ async fn actor(
                 Command::QueueRemove(id,reply)=>{let result=state.take(&id).map(|_|());if result.is_ok(){let _=cx.commit(Event::QueueChanged{queued:state.snapshot()},Projection::None,turn,0).await;}let _=reply.send(result);}
                 Command::QueueUpdate(id,delivery,reply)=>{let result=state.take(&id).map(|mut input|{input.delivery=delivery;enqueue(&cx,&mut state,&cancel,active.is_some(),input);});if result.is_ok(){if subagent&&delivery==Delivery::Interrupt&&active.is_some(){user_stopped=true;crate::subagents::mark(&cx,true).await;}let _=cx.commit(Event::QueueChanged{queued:state.snapshot()},Projection::None,turn,0).await;}let _=reply.send(result);}
                 Command::HandBack(reply)=>{let result=if active.is_some()||!state.queue.is_empty(){Err(Error::Invalid("the sub-agent is running; its turn reports when it ends".into()))}else{crate::subagents::hand_back(&cx).await};let _=reply.send(result);}
+                Command::Note(text)=>{if active.is_some(){notes.push(text);}else{note(&cx,text,turn).await;}}
                 Command::Wake=>{if active.is_some(){wake_pending=true;}else{state.wake=true;}}
                 Command::Shutdown(reply)=>{cancel.cancel();if let Some(mut task)=active.take(){loop{tokio::select!{Some(op)=state_rx.recv()=>op(&mut state),_= &mut task=>break,Some(entry)=journal.recv()=>{let result=cx.commit(entry.event,entry.projection,entry.turn,entry.step).await;let _=entry.reply.send(result);}}}}let _=reply.send(());break;}
                 Command::Cancel(user)=>{if user&&subagent&&active.is_some()&&!cancel.is_cancelled(){user_stopped=true;crate::subagents::mark(&cx,true).await;}cancel.cancel();wake_pending=false;state.wake=false;let queued=!state.snapshot().is_empty();state.queue.clear();state.steer.clear();state.native.clear();if queued{let _=cx.commit(Event::QueueChanged{queued:vec![]},Projection::None,turn,0).await;}crate::subagents::cancel_children(&cx).await;}
@@ -501,6 +507,12 @@ async fn actor(
                 Command::Compact(reply)=>{*busy.lock().expect("busy mutex")=true;let result=if active.is_some(){Err(Error::Invalid("session busy".into()))}else{{let c=cx.clone();let token=CancellationToken::new();let mut task=tokio::spawn(async move{crate::compaction::compact(&c,&token,turn,"manual").await});loop{tokio::select!{Some(op)=state_rx.recv()=>op(&mut state),result=&mut task=>break result.unwrap_or(Err(Error::Closed)),Some(entry)=journal.recv()=>{let result=cx.commit(entry.event,entry.projection,entry.turn,entry.step).await;let _=entry.reply.send(result);}}}}};let _=reply.send(result);}
             }}
         }
+    }
+}
+async fn note(cx: &Context, text: String, turn: i64) {
+    let item = otto_llm::Item::new(crate::id(), otto_llm::Role::System, vec![otto_llm::Part::System { text }]);
+    if let Err(error) = cx.commit(Event::ItemDone { item: item.clone() }, Projection::PutItem(item), turn, 0).await {
+        tracing::warn!(session = %cx.row.id, %error, "note not recorded");
     }
 }
 /// Apply `session.update`. A running turn picks it up at its next step; a new

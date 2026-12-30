@@ -798,7 +798,11 @@ async fn every_family_gets_our_own_tools() {
         let shell = tool("shell").unwrap();
         assert_eq!(shell.kind, ToolKind::Function);
         assert!(["command", "cwd", "timeout_ms", "background"].iter().all(|k| shell.input_schema["properties"].get(k).is_some()));
-        assert!(shell.description.contains("waiting_for_input") && shell.description.contains("terminal_open"));
+        assert!(shell.description.contains("waiting_for_input"));
+        // No terminals here: dev servers go through `service`; where there are, through them.
+        assert!(shell.description.contains("Use service:true") && !shell.description.contains("terminal_open"));
+        let hosted = otto_tools::builtin::shell::with_terminals(&shell.description);
+        assert!(hosted.contains("Use terminal_open") && !hosted.contains("service:true"));
         assert!(tool("bash").is_none() && tool("str_replace_based_edit_tool").is_none());
         if patch {
             assert_eq!(tool("apply_patch").unwrap().kind, ToolKind::Custom { format: Some(serde_json::json!({"type":"text"})) });

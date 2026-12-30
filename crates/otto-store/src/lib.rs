@@ -879,17 +879,29 @@ impl Store {
             let mut stmt = tx.prepare("SELECT json FROM (SELECT seq,item_id,json,row_number() OVER (PARTITION BY item_id ORDER BY seq DESC) AS n FROM (SELECT seq,item_id,json FROM items WHERE session_id=?1 AND seq<=?2 UNION ALL SELECT seq,item_id,json FROM item_versions WHERE session_id=?1 AND seq<=?2)) WHERE n=1 ORDER BY seq,item_id")?;
             stmt.query_map(params![id, at_seq], |r| refs::decode(&tx, &r.get::<_, String>(0)?))?.collect::<rusqlite::Result<_>>()?
         };
-        for item in items {
-            append_tx(
-                &tx,
-                &new_id,
-                &EventRecord { turn: 0, step: 0, kind: "item.forked".into(), payload: serde_json::to_value(&item)? },
-                &Projection::PutItem(item),
-            )?;
-        }
+        copy_items(&tx, &new_id, items)?;
         tx.commit()?;
         Ok(new_id)
     }
+
+    /// A new session holding `items` (a transcript exported elsewhere), stored as a fork's are.
+    /// # Errors
+    /// Returns database or encoding errors; nothing is stored then.
+    pub fn import_session(&mut self, new: &NewSession, items: Vec<Item>) -> Result<String> {
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = insert_session(&tx, new)?;
+        copy_items(&tx, &id, items)?;
+        tx.commit()?;
+        Ok(id)
+    }
+}
+
+fn copy_items(tx: &Transaction<'_>, session: &str, items: Vec<Item>) -> Result<()> {
+    for item in items {
+        let event = EventRecord { turn: 0, step: 0, kind: "item.forked".into(), payload: serde_json::to_value(&item)? };
+        append_tx(tx, session, &event, &Projection::PutItem(item))?;
+    }
+    Ok(())
 }
 
 fn insert_session(tx: &Transaction<'_>, new: &NewSession) -> Result<String> {

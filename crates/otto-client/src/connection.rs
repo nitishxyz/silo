@@ -305,6 +305,14 @@ impl Connection {
     pub async fn session_fork(&self, session_id: &str, at_seq: Option<i64>) -> Result<SessionInfo> {
         self.call_typed(Method::SessionFork { session_id: session_id.into(), at_seq }).await
     }
+    /// Write the session to a new file at `path` (absolute, on the server's host).
+    pub async fn session_export(&self, session_id: &str, path: &str) -> Result<SessionExported> {
+        self.call_typed(Method::SessionExport { session_id: session_id.into(), path: path.into() }).await
+    }
+    /// A new session in `project_id` from an exported file.
+    pub async fn session_import(&self, path: &str, project_id: &str) -> Result<SessionInfo> {
+        self.call_typed(Method::SessionImport { path: path.into(), project_id: project_id.into() }).await
+    }
     pub async fn session_rename(&self, session_id: &str, title: &str) -> Result<Empty> {
         self.call_typed(Method::SessionRename { session_id: session_id.into(), title: title.into() }).await
     }
@@ -347,6 +355,14 @@ impl Connection {
     pub async fn cancel(&self, session_id: &str) -> Result<Empty> {
         self.call_typed(Method::SessionCancel { session_id: session_id.into() }).await
     }
+    /// Cancel the turn and stop the session's sub-agents, background commands and services: which they were.
+    pub async fn stop_session(&self, session_id: &str) -> Result<SessionStopped> {
+        self.call_typed(Method::SessionStop { session_id: session_id.into() }).await
+    }
+    /// What the session still has under way beyond a finished turn.
+    pub async fn session_work(&self, session_id: &str) -> Result<SessionWork> {
+        self.call_typed(Method::SessionWork { session_id: session_id.into() }).await
+    }
     /// Send a stopped sub-agent's held report to its parent now.
     pub async fn hand_back(&self, session_id: &str) -> Result<Empty> {
         self.call_typed(Method::SessionHandBack { session_id: session_id.into() }).await
@@ -366,6 +382,10 @@ impl Connection {
     /// Stop one of the session's background shell jobs.
     pub async fn kill_job(&self, session_id: &str, job_id: &str) -> Result<Empty> {
         self.call_typed(Method::JobKill { session_id: session_id.into(), job_id: job_id.into() }).await
+    }
+    /// Stop the session's running background jobs (only its services with `services`) without starting a turn: which they were.
+    pub async fn stop_jobs(&self, session_id: &str, services: bool) -> Result<Vec<JobInfo>> {
+        self.call_typed(Method::JobStop { session_id: session_id.into(), services }).await
     }
     /// Withdraw a pending input (queued, or a steer the model has not taken yet).
     pub async fn queue_remove(&self, session_id: &str, input_id: &str) -> Result<Empty> {

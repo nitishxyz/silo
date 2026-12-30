@@ -227,6 +227,9 @@ pub struct JobInfo {
     /// Its latest progress message (`Generating with xAI… 40 %, 12 s`).
     #[serde(default)]
     pub progress: Option<String>,
+    /// Started with `service`: it never exits by itself (a dev server, a watcher), so nothing waits for it.
+    #[serde(default)]
+    pub service: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

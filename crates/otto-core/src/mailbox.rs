@@ -12,7 +12,9 @@ pub(crate) struct Mailbox {
 impl otto_tools::Mailbox for Mailbox {
     fn deliver(&self, text: String) {
         let (runtime, session) = (self.runtime.clone(), self.session.clone());
+        let arriving = runtime.arriving(&session);
         tokio::spawn(async move {
+            let _arriving = arriving;
             // Versions only need to be unique per sender.
             let version =
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos().min(i64::MAX as u128) as i64;
@@ -23,6 +25,14 @@ impl otto_tools::Mailbox for Mailbox {
             }
             if let Err(error) = runtime.wake(session.clone()).await {
                 tracing::warn!(%session, %error, "notice wake deferred to the next start");
+            }
+        });
+    }
+    fn note(&self, text: String) {
+        let (runtime, session) = (self.runtime.clone(), self.session.clone());
+        tokio::spawn(async move {
+            if let Err(error) = runtime.note(session.clone(), text).await {
+                tracing::warn!(%session, %error, "note not recorded");
             }
         });
     }

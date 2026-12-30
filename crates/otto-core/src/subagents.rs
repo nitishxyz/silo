@@ -431,7 +431,7 @@ pub(crate) async fn holds_for_jobs(cx: &std::sync::Arc<Context>) -> bool {
 }
 
 async fn working(cx: &Context) -> bool {
-    cx.runtime.jobs().list(&cx.row.id).await.iter().any(|j| !j.completed)
+    cx.runtime.jobs().list(&cx.row.id).await.iter().any(|j| !j.completed && !j.service)
 }
 
 /// Record a finished child turn for the parent, then wake the parent.
@@ -440,11 +440,13 @@ pub(crate) async fn completed(cx: &Context, turn: i64, status: &str, error: Opti
         return Ok(());
     }
     let parent = cx.row.parent_id.clone().unwrap_or_default();
+    let arriving = cx.runtime.arriving(&parent);
     let payload = payload(&cx.live().row, &cx.items().await?, turn, status, error);
     let (child, to) = (cx.row.id.clone(), parent.clone());
     cx.runtime.db(move |s| Ok(s.outbox_push(&to, &child, turn, payload)?)).await?;
     let runtime = cx.runtime.clone();
     tokio::spawn(async move {
+        let _arriving = arriving;
         if let Err(error) = runtime.wake(parent.clone()).await {
             tracing::warn!(session=%parent, %error, "outbox wake deferred to the next start");
         }
@@ -467,12 +469,14 @@ pub(crate) async fn waiting(cx: &Context, seq: i64, kind: &str, item: &str, text
     let payload = json!({"notice":notice,"child":cx.row.id,"waiting":kind,"item":item,"title":title});
     let (parent, child) = (cx.row.parent_id.clone().unwrap_or_default(), cx.row.id.clone());
     let to = parent.clone();
+    let arriving = cx.runtime.arriving(&parent);
     if let Err(error) = cx.runtime.db(move |s| Ok(s.outbox_push(&to, &child, -seq, payload)?)).await {
         tracing::warn!(session=%cx.row.id, %error, "subagent notice not recorded");
         return;
     }
     let runtime = cx.runtime.clone();
     tokio::spawn(async move {
+        let _arriving = arriving;
         if let Err(error) = runtime.wake(parent.clone()).await {
             tracing::warn!(session=%parent, %error, "outbox wake deferred to the next start");
         }
