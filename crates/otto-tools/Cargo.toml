@@ -19,6 +19,11 @@ globset = "0.4"
 grep-searcher = "0.1"
 grep-regex = "0.1"
 grep-matcher = "0.1"
+# `search`: fff's bigram index and definition lines (src/search/index.rs). The features match silo-server's, plus
+# `definitions`, which only adds the line classifier.
+fff-search = { version = "0.11", default-features = false, features = ["ripgrep", "definitions"] }
+regex-syntax = "0.8"
+memchr = "2"
 regex = "1"
 reqwest.workspace = true
 libc = "0.2"

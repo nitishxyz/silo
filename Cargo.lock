@@ -6422,6 +6422,7 @@ version = "0.1.39"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "fff-search",
  "globset",
  "grep-matcher",
  "grep-regex",
@@ -6429,7 +6430,9 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "memchr",
  "regex",
+ "regex-syntax",
  "reqwest",
  "serde",
  "serde_json",

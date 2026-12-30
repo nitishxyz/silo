@@ -158,10 +158,20 @@ impl Policy {
             && !(spec.name == "read" && input.get("path").is_none() && input.get("attachment_id").is_some())
         {
             let key = if spec.name == "shell" { "cwd" } else { "path" };
-            let raw = input.get(key).and_then(Value::as_str).unwrap_or(".");
-            let path = resolve(raw)?;
+            let several = if spec.name == "search" { input.get("paths").and_then(Value::as_array).cloned().unwrap_or_default() } else { vec![] };
+            let raw = input.get(key).and_then(Value::as_str);
+            let path = if raw.is_some() || several.is_empty() { Some(resolve(raw.unwrap_or("."))?) } else { None };
+            let several = several
+                .iter()
+                .map(|p| resolve(p.as_str().ok_or_else(|| ToolError::invalid("paths must contain strings"))?).map(Value::String))
+                .collect::<Result<Vec<_>, _>>()?;
             let object = input.as_object_mut().ok_or_else(|| ToolError::invalid("Expected object input"))?;
-            object.insert(key.into(), Value::String(path));
+            if let Some(path) = path {
+                object.insert(key.into(), Value::String(path));
+            }
+            if !several.is_empty() {
+                object.insert("paths".into(), Value::Array(several));
+            }
         }
         let decision = self.decide(spec, &input, cx);
         if let Some(object) = input.as_object_mut() {
@@ -180,8 +190,14 @@ impl Policy {
             paths.extend(patch.lines().filter_map(|line| {
                 ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "].iter().find_map(|p| line.strip_prefix(p))
             }));
-        } else if let Some(raw) = input.get("path").and_then(Value::as_str) {
-            paths.push(raw);
+        } else if input.get("path").is_some_and(Value::is_string) || (spec.name == "search" && input.get("paths").is_some_and(Value::is_array)) {
+            paths.extend(input.get("path").and_then(Value::as_str));
+            if spec.name == "search" {
+                paths.extend(input.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
+            }
+            if paths.is_empty() {
+                paths.push(".");
+            }
         } else if matches!(spec.name.as_str(), "ls" | "tree" | "glob" | "search") {
             paths.push(".");
         }

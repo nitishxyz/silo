@@ -575,7 +575,7 @@ pub struct ToolSpec {
 ### 5.1 Built-in tools (v1)
 
 `read`, `write`, `edit`/`multiedit` (str_replace family), `apply_patch` (patch family), `ls`, `tree`, `glob`,
-`search` (ripgrep's `grep` + `ignore` crates), `shell` (one-shot, pipes, timeout, background jobs), `web_fetch`,
+`search` (ripgrep's `grep` + `ignore` crates, with fff's bigram index; below), `shell` (one-shot, pipes, timeout, background jobs), `web_fetch`,
 `update_todos`, `ask_user`, `skill`, `load_tools`, `subagent` (delegate/list/message/stop/retry), `wait`; deferred
 (through `load_tools`): `copy_attachment`, `web_search` (§6.3; provider-hosted search stays where it exists),
 `undo_edit {path}` (takes back the session's last `edit`/`multiedit`/`write`/`apply_patch` change to that file, one
@@ -588,6 +588,27 @@ the file changed after that edit). The history is kept in the store with the ses
   first sentence of its description, loaded by name) unless it is part of the core edit/run loop. Improvements to
   an existing eager tool (`read`) keep it eager.
 - **`web_fetch {url, render?, screenshot?, selector?}`** and **`web_search {query, limit?}`**: see §6.3.
+
+- **`search`** (`otto-tools/src/builtin/search.rs`, `src/search/`) replaces `grep -rn` in the shell. Input: `pattern`
+  (`literal`, `case_insensitive`), where (`path`, `paths`, `glob`, `globs` with `!` exclusions, `ignore`), and output
+  (`context`, `files_only`, `definitions_first`, `max_results` = 100). It prints `path:line:text`, `path-line-text`
+  for context, paths relative to the session's folder when inside it, sorted; lines over 1000 bytes are cut around
+  the match. Matches are exact, within one line. Results are complete up to `max_results`; a `[…]` line says when
+  there are more, when something was unreadable, or when the 30 s limit was reached. A glob without a slash matches
+  the file name; one with a slash the path from the searched folder or the session's. A gitignored file or folder is
+  searched when `path` names it. Policy rules see every entry of `paths`. `glob` lists files with the same walker.
+  - **Index.** The first search in a git work tree builds, in the background, fff's bigram filter of its files (no
+    file picker, watcher, git status or frecency database: only the filter and the definition classifier of the
+    `fff-search` crate are used). It tells which files can't contain the pattern. The root is the nearest folder with
+    a `.git`, so linked work trees have their own.
+  - **Always current.** Each search lists the files again and stats them; the index may skip a file only while its
+    device, inode, size, mtime and ctime are those it was indexed with. Everything else, including files changed
+    within 2 s of being indexed, is read. Results always come from the disk, never from the index. The one gap is a
+    file written through `mmap` whose times the system has not updated yet.
+  - **Without an index** the same walk and search read every file, in parallel: while the index is building, outside
+    a work tree, for `$HOME` and folders holding it, for under 64 or over 100,000 files, and for gitignored paths.
+  - **Bounds.** At most 4 roots per process, dropped after 10 minutes unused; one build at a time, rebuilt (30 s
+    apart at most) when over 256 files, or a quarter, have changed. No thread outlives its search or build.
 
 - **`read` media**: images (PNG, JPEG, GIF, WebP, TIFF, BMP) are decoded with the `image` crate, turned upright,
   downscaled to `max_edge` (default 1568 px, never upscaled) and recompressed (PNG for transparency or a PNG
