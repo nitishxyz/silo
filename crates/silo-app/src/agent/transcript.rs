@@ -124,6 +124,8 @@ pub struct Line {
     pub session: Option<String>,
     /// Streaming reasoning text, while it streams.
     pub stream: Option<String>,
+    /// A running command's newest output line (after the title).
+    pub output: Option<String>,
     /// Files an edit touched (for the fold summary).
     pub files: Vec<String>,
     /// `desc` is the call's running time: kept current while it shows.
@@ -968,6 +970,7 @@ impl Line {
             job: None,
             session: None,
             stream: None,
+            output: None,
             files: Vec::new(),
             clock: false,
             preview: false,
@@ -1203,7 +1206,7 @@ fn tool(call_id: &str, name: &str, input: &Value, live: Option<&ToolState>, resu
             if glob { (Kind::Search, "Finding", "Found", pattern) } else { (Kind::Search, "Searching for", "Searched for", pattern) }
         }
         "shell" => {
-            let cmd = clip(&display(str_at(input, "command").unwrap_or(""), cx.cwd, cx.home), 80);
+            let cmd = command_label(input, cx);
             failed = Some(title("Failed to run", &cmd));
             let job = if status == Status::Done { shell_job(text, meta) } else { None };
             let end = job.as_ref().and_then(|j| cx.jobs.get(&j.id));
@@ -1255,6 +1258,10 @@ fn tool(call_id: &str, name: &str, input: &Value, live: Option<&ToolState>, resu
                     let progress: String = live.map(|t| t.progress.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                     if status == Status::Running && !progress.trim().is_empty() {
                         line.detail = Some(Detail::Mono(tail(&progress)));
+                        // otto stops sending output after so many pieces: from there its last line would be an old one.
+                        line.output = otto_proto::shell_label::last_line(&progress)
+                            .filter(|_| live.is_some_and(|t| t.progress.len() < OUTPUT_PIECES))
+                            .map(|l| clip(&display(&l, cx.cwd, cx.home), 200));
                     }
                     // A command block while it runs (it closes when the command ends).
                     if status == Status::Running {
@@ -1268,7 +1275,7 @@ fn tool(call_id: &str, name: &str, input: &Value, live: Option<&ToolState>, resu
             (Kind::Shell, "Running", "Ran", cmd)
         }
         "terminal_run" => {
-            let cmd = clip(&display(str_at(input, "command").unwrap_or(""), cx.cwd, cx.home), 80);
+            let cmd = command_label(input, cx);
             failed = Some(title("Failed to run", &cmd));
             let json = json_of(text);
             let exit = json["exit"].as_i64();
@@ -1480,8 +1487,8 @@ fn tool(call_id: &str, name: &str, input: &Value, live: Option<&ToolState>, resu
     if !quiet && line.detail.is_none() && !text.trim().is_empty() {
         line.detail = Some(if status == Status::Error { Detail::Text(tail(text)) } else { Detail::Mono(tail(text)) });
     }
-    // A command's `›` opens on the whole command (the title clips it at 80
-    // characters and its first line), then what it printed.
+    // A command's `›` opens on the whole command (the title only says its
+    // steps), then what it printed.
     if matches!(name, "shell" | "terminal_run")
         && let Some(command) = str_at(input, "command").map(str::trim).filter(|c| !c.is_empty())
     {
@@ -1497,6 +1504,14 @@ fn tool(call_id: &str, name: &str, input: &Value, live: Option<&ToolState>, resu
         Detail::Diff(t) => Detail::Diff(show(&t)),
     });
     line
+}
+
+/// Pieces of output otto sends of one running command (otto-tools' shell).
+const OUTPUT_PIECES: usize = 64;
+
+/// What a command does, for its line.
+fn command_label(input: &Value, cx: &Ctx<'_>) -> String {
+    clip(&otto_proto::shell_label::label(&display(str_at(input, "command").unwrap_or(""), cx.cwd, cx.home)), 80)
 }
 
 /// `$ command` (each further line of it indented under the `$`), a blank
@@ -2797,6 +2812,29 @@ mod tests {
         assert_eq!(line.detail, Some(Detail::Mono("$ ls\n\nout".into())));
         let line = tool("p", "shell", &json!({"command": "rm -rf build"}), None, None, &cx);
         assert_eq!((line.title.as_str(), line.status), ("Running rm -rf build", Status::Pending));
+    }
+
+    #[test]
+    fn a_running_script_says_its_steps_and_its_newest_output() {
+        let (times, jobs, files) = (Times::default(), HashMap::new(), HashMap::new());
+        let cx = Ctx { cwd: None, home: None, times: &times, now: 0, running: true, stopped: false, jobs: &jobs, files: &files, media: None };
+        let command = "cd ../app; cat > /tmp/gh6.py <<'E'\nprint(1)\nE\npython3 /tmp/gh6.py\nbunx biome check src\nbun test";
+        let input = json!({ "command": command });
+        let mut live = ToolState {
+            name: "shell".into(),
+            status: ToolStatus::Running,
+            progress: vec![json!("Checked 5 files\n"), json!("\u{1b}[32m12 pass\u{1b}[0m\n\n")],
+            ..ToolState::default()
+        };
+        let line = tool("c", "shell", &input, Some(&live), None, &cx);
+        assert_eq!(line.title, "Running write gh6.py, python3 gh6.py, biome check, bun test");
+        assert_eq!(line.output.as_deref(), Some("12 pass"));
+        let Some(Detail::Mono(detail)) = &line.detail else { panic!("no detail") };
+        assert!(detail.starts_with("$ cd ../app; cat > /tmp/gh6.py <<'E'\n  print(1)\n  E\n"), "the whole command under ›");
+        live.progress.resize(OUTPUT_PIECES, json!("more\n"));
+        assert_eq!(tool("c", "shell", &input, Some(&live), None, &cx).output, None, "no more comes: it would go stale");
+        let done = tool("c", "shell", &input, None, Some(&("12 pass".into(), false)), &cx);
+        assert_eq!((done.title.as_str(), done.output), ("Ran write gh6.py, python3 gh6.py, biome check, bun test", None));
     }
 
     #[test]

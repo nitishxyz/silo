@@ -87,7 +87,7 @@ See §8 for status.
   result or the turn's end), so `Worked for`, line times and `Thought for` read as they did live; the turn's start
   comes from `SessionView.turn_started_at` and running calls' from `RunningToolCall.started_at`.
 - **Line kinds:** reasoning (`Thought for Ns`), read/ls/tree/glob/search (`Read x`, `Searched for q  N results`),
-  shell (`Ran cmd  1.2s` / `Failed to run cmd  exit N`), edit/write/multiedit/apply_patch (`Edited f  +a −d`),
+  shell (`Ran cmd  1.2s` / `Failed to run cmd  exit N`; a script by its steps, below), edit/write/multiedit/apply_patch (`Edited f  +a −d`),
   web (`Searched the web for "q"  N results`, `Fetched example.com/path  rendered`, `Couldn't fetch …`; details: the
   results, the page's markdown), silo terminal/browser tools (`Opened browser localhost:3000  ↗`), subagents,
   ask_user, errors. Running
@@ -95,6 +95,12 @@ See §8 for status.
   kill`, a closed block, a stopped turn or sub-agent stop cutting a call off): a muted stop square, neutral title
   (`Stopped cargo test`; other tools `Read a.rs  stopped`), counted apart in the fold (`ran 2 commands, 1 stopped`).
   A timeout stays an error (`timed out`).
+- **Shell commands** (`otto_proto::shell_label`, shared by clients): a simple one-line command keeps its text, without
+  the `cd` / `export` / `set` before it. A script lists its steps: `Running write gh6.py, python3 gh6.py, biome check,
+  typecheck, bun test` (heredoc bodies collapse to `write f` / `python3 script`; comments, `echo`, output filters and
+  repeats go). What it can't follow shows its first meaningful line. The whole command is under `›`. While a command
+  runs, its newest output line follows the title (12, muted, one line), from `tool.progress`; otto sends 64 pieces
+  of output per command, so it goes after the 64th rather than show an old line.
 - **Paths:** display only (otto gets what the model sent): a leading `cd <project> &&` / `;` is dropped, `<project>/x`
   reads `x`, other paths under home `~/…` (`transcript::display`), in line titles, descriptions and details, approval
   cards and todos.

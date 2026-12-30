@@ -1572,7 +1572,10 @@ impl AgentPane {
             }))
             .child(div().relative().w(px(16.0)).flex_none().flex().justify_center().children(old).child(glyph))
             .child(title)
-            .child(div().flex_1())
+            .child(div().flex_1().children(line.output.clone()).when(line.output.is_some(), |el| {
+                // A long title gives way to it.
+                el.min_w(relative(0.25)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(rgb(muted))
+            }))
             .children(line.desc.clone().map(|d| if line.clock { self.times.elapsed(&key, self.now()).map_or(d, transcript::short) } else { d }).map(
                 |d| {
                     div()
