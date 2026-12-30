@@ -425,3 +425,56 @@ async fn switching_providers_preserves_chat_and_checks_auth_before_commit() {
     assert_eq!(b.requests()[0].items.iter().map(Item::text).collect::<Vec<_>>(), ["fix the login bug", "answer one", "fix the login bug"]);
     f.runtime.shutdown().await.unwrap();
 }
+
+/// A session whose model is gone (withdrawn from the plan, signed out) still opens; its turn fails with the reason and
+/// another model can be picked.
+#[tokio::test]
+async fn a_session_opens_without_its_model() {
+    struct Gone(Arc<Models>, std::sync::atomic::AtomicBool);
+    impl ModelResolver for Gone {
+        fn resolve(&self, provider: &str, model: &str) -> Result<Arc<dyn Model>> {
+            if model == "old" && self.1.load(Ordering::SeqCst) {
+                return Err(LlmError::new(ErrorClass::InvalidRequest, "test/old is not available").into());
+            }
+            self.0.resolve(provider, model)
+        }
+        fn default_model(&self) -> Option<(String, String)> {
+            self.0.default_model()
+        }
+        fn list(&self) -> Vec<ModelInfo> {
+            self.0.list()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let models = Arc::new(Models {
+        models: vec![Scripted::new("old", false, None, vec![text("first")]), Scripted::new("new", false, None, vec![text("second")])],
+        resolved: AtomicUsize::new(0),
+    });
+    let models = Arc::new(Gone(models, false.into()));
+    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let start = || {
+        Runtime::new(RuntimeConfig {
+            store: store.clone(),
+            models: models.clone(),
+            state_dir: dir.path().join("state"),
+            user_config_dir: dir.path().join("user"),
+        })
+    };
+    let runtime = start().await.unwrap();
+    let project = runtime.open_project(dir.path()).await.unwrap().id;
+    let session = runtime.create_session(CreateSession { project_id: project, cwd: dir.path().into(), ..Default::default() }).await.unwrap();
+    turn(&runtime, &session).await;
+    runtime.shutdown().await.unwrap();
+
+    models.1.store(true, Ordering::SeqCst);
+    let runtime = start().await.unwrap();
+    let session = runtime.session(&session.id).await.unwrap();
+    let before = runtime.view(&session.id).await.unwrap();
+    assert!(before.items.iter().any(|i| i.parts.contains(&Part::text("first"))), "its history shows");
+    turn(&runtime, &session).await;
+    let (events, _) = runtime.subscribe(&session.id, before.seq).await.unwrap();
+    assert!(events.iter().any(|(_, e)| matches!(e, Event::Error { message, .. } if message.contains("not available"))), "{events:?}");
+    runtime.configure(&session.id, Configure { model: Some("new".into()), ..Default::default() }).await.unwrap();
+    turn(&runtime, &session).await;
+    assert!(runtime.view(&session.id).await.unwrap().items.iter().any(|i| i.parts.contains(&Part::text("second"))));
+}

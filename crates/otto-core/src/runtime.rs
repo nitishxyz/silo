@@ -1113,9 +1113,8 @@ pub(crate) fn build_view(s: &mut Store, id: &str, window: Option<ViewWindow>, st
         .collect();
     let streaming_tool_calls = if busy && newest { open_inputs(s, id, info.last_seq)? } else { Vec::new() };
     let mut running_tool_calls: Vec<_> = s
-        .tool_calls(id)?
+        .unfinished_calls(id)?
         .into_iter()
-        .filter(|t| matches!(t.status, otto_store::ToolStatus::Intent | otto_store::ToolStatus::Running))
         .map(|t| otto_proto::RunningToolCall { call_id: t.call_id, name: t.name, input: t.input, started_at: Some(t.started_at) })
         .collect();
     let mut todos = None;

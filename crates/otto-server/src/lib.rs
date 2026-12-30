@@ -283,7 +283,11 @@ async fn run(state: Arc<State>, listener: UnixListener, _lease: Lease, uid: u32)
                     clients.spawn(connection::serve(state.clone(), stream, index.subscribe()));
                 },
                 Ok(_) => tracing::warn!("rejected foreign peer uid"),
-                Err(error) => { tracing::error!(%error, "accept failed"); state.stop.send_replace(true); break; },
+                // Out of descriptors, or a peer gone already: every session runs in here, so it waits and goes on.
+                Err(error) => {
+                    tracing::error!(%error, "accept failed; retrying");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                },
             },
             Some(_) = clients.join_next() => { idle_since = tokio::time::Instant::now(); },
             Ok(()) = starting.changed() => {

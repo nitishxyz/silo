@@ -231,9 +231,9 @@ fn the_migration_stores_everything_once_and_reads_back_the_same() {
     };
     let seen = std::cell::RefCell::new(Vec::new());
     let mut store = Store::open_with(&path, &|m| seen.borrow_mut().push(m)).unwrap();
-    let steps = (0..=7).map(|done| Migration::Step { done, of: 7 });
+    let steps = (0..=10).map(|done| Migration::Step { done, of: 10 });
     assert_eq!(seen.into_inner(), steps.chain([Migration::Compacting]).collect::<Vec<_>>(), "each step is told, compacting last");
-    assert_eq!(store.connection.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(store.connection.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 6);
     assert_eq!(store.items("s").unwrap(), items_before);
     let after = store.events_since("s", 0, 100).unwrap();
     let kept: Vec<_> = before.iter().filter(|(seq, ..)| ![5, 8].contains(seq)).cloned().collect();
@@ -286,4 +286,20 @@ fn a_long_output_text_is_stored_once() {
     let own = Item::user_text("u", format!("{}{}", refs::BLOB, "0".repeat(64)));
     store.append(&id, record("item.done", json!({ "item": own })), Projection::PutItem(own.clone())).unwrap();
     assert_eq!(store.items(&id).unwrap()[1], own);
+}
+
+/// A start and an opened session never read every session's calls (a full scan took ~11 s on a 9 GB history).
+#[test]
+fn unfinished_calls_are_looked_up_by_index() {
+    let mut store = Store::open_in_memory().unwrap();
+    let (a, b) = (session(&mut store), session(&mut store));
+    for (id, call, status) in [(&a, "a1", "running"), (&a, "a2", "done"), (&b, "b1", "intent")] {
+        store.connection.execute("INSERT INTO tool_calls VALUES(?1,?2,'shell','{}',?3,NULL,1,NULL)", params![id, call, status]).unwrap();
+    }
+    let ids = |calls: Vec<ToolCall>| calls.into_iter().map(|c| c.call_id).collect::<Vec<_>>();
+    assert_eq!(ids(store.unfinished_calls(&a).unwrap()), ["a1"]);
+    assert_eq!(ids(store.tool_calls(&a).unwrap()), ["a1", "a2"]);
+    assert_eq!(ids(store.recover(&b).unwrap().tool_calls), ["b1"]);
+    assert_eq!(ids(store.recover_all().unwrap().tool_calls), ["a1"]);
+    assert!(store.job_calls().unwrap().is_empty());
 }

@@ -245,6 +245,7 @@ impl Store {
         let steps = |number| match number {
             migrate::STORED_ONCE => migrate::STEPS,
             retention::BOUNDED => retention::STEPS,
+            migrate::INDEXED => migrate::INDEXES.len() as u32,
             _ => 0,
         };
         let total = schema::MIGRATIONS.iter().filter(|m| m.0 > version).map(|m| steps(m.0)).sum();
@@ -260,6 +261,7 @@ impl Store {
                 match number {
                     migrate::STORED_ONCE => migrate::stored_once(&tx, &told)?,
                     retention::BOUNDED => retention::bounded(&tx, &told)?,
+                    migrate::INDEXED => migrate::indexed(&tx, &told)?,
                     _ => {}
                 }
                 base += steps(number);
@@ -484,6 +486,13 @@ impl Store {
         tool_rows(&self.connection, Some(session_id), false)
     }
 
+    /// The session's calls journaled but not finished, in [`Store::tool_calls`] order, without reading the others.
+    /// # Errors
+    /// Returns database or decoding errors.
+    pub fn unfinished_calls(&self, session_id: &str) -> Result<Vec<ToolCall>> {
+        tool_rows(&self.connection, Some(session_id), true)
+    }
+
     /// The session's items of `role` (by the indexed column, without reading the others).
     /// # Errors
     /// Returns database or decoding errors.
@@ -503,7 +512,7 @@ impl Store {
     pub fn job_calls(&self) -> Result<Vec<ToolCall>> {
         let conn = &self.connection;
         let mut stmt = conn.prepare(
-            "SELECT session_id,call_id,name,input,status,output,started_at,finished_at FROM tool_calls WHERE status='done' AND (name='shell' OR name LIKE 'generate%') AND json_extract(output,'$.metadata.job_id') IS NOT NULL ORDER BY session_id,started_at,call_id",
+            "SELECT session_id,call_id,name,input,status,output,started_at,finished_at FROM tool_calls INDEXED BY tool_calls_jobs WHERE status='done' AND (name='shell' OR name LIKE 'generate%') AND json_extract(output,'$.metadata.job_id') IS NOT NULL ORDER BY session_id,started_at,call_id",
         )?;
         Ok(stmt.query_map([], |r| tool_row(conn, r))?.collect::<rusqlite::Result<_>>()?)
     }
@@ -568,18 +577,28 @@ impl Store {
             .optional()?)
     }
 
+    /// The last assistant item stored in each of the session's turns, in one pass: looked up per turn, a session of
+    /// hundreds of turns took seconds.
+    fn last_replies(&self, session_id: &str) -> Result<std::collections::HashMap<i64, String>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT e.turn,i.item_id FROM items i JOIN events e ON e.session_id=i.session_id AND e.seq=i.seq WHERE i.session_id=?1 AND i.role='assistant' ORDER BY i.seq",
+        )?;
+        Ok(stmt.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The session's finished turns that changed files, oldest first: the turn, the last assistant item stored
     /// in it (the reply a client shows the changes under) and the `changes` its `turn.finished` event carries.
     /// # Errors
     /// Returns database or decoding errors.
     pub fn turn_changes(&self, session_id: &str) -> Result<Vec<(i64, Option<String>, Value)>> {
         let mut stmt = self.connection.prepare(
-            "SELECT f.turn,(SELECT i.item_id FROM items i JOIN events e ON e.session_id=i.session_id AND e.seq=i.seq WHERE i.session_id=f.session_id AND e.turn=f.turn AND i.role='assistant' ORDER BY i.seq DESC LIMIT 1),json_extract(f.payload,'$.changes') FROM events f WHERE f.session_id=?1 AND f.kind='turn.finished' AND json_type(f.payload,'$.changes')='object' ORDER BY f.seq",
+            "SELECT f.turn,json_extract(f.payload,'$.changes') FROM events f WHERE f.session_id=?1 AND f.kind='turn.finished' AND json_type(f.payload,'$.changes')='object' ORDER BY f.seq",
         )?;
+        let replies = self.last_replies(session_id)?;
         Ok(stmt
             .query_map([session_id], |r| {
-                let changes = refs::decode(&self.connection, &r.get::<_, String>(2)?)?;
-                Ok((r.get(0)?, r.get(1)?, changes))
+                let turn = r.get(0)?;
+                Ok((turn, replies.get(&turn).cloned(), refs::decode(&self.connection, &r.get::<_, String>(1)?)?))
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
@@ -648,12 +667,14 @@ impl Store {
     /// Returns database errors, including integer overflow.
     pub fn turn_usage(&self, session_id: &str) -> Result<Vec<(i64, Option<String>, UsageTotals)>> {
         let mut stmt = self.connection.prepare(
-            "SELECT u.turn,(SELECT i.item_id FROM items i JOIN events e ON e.session_id=i.session_id AND e.seq=i.seq WHERE i.session_id=u.session_id AND e.turn=u.turn AND i.role='assistant' ORDER BY i.seq DESC LIMIT 1),sum(u.input),sum(u.output),sum(u.cache_read),sum(u.cache_write),sum(u.reasoning),sum(u.cost_usd) FROM usage u WHERE u.session_id=?1 GROUP BY u.turn ORDER BY u.turn",
+            "SELECT u.turn,sum(u.input),sum(u.output),sum(u.cache_read),sum(u.cache_write),sum(u.reasoning),sum(u.cost_usd) FROM usage u WHERE u.session_id=?1 GROUP BY u.turn ORDER BY u.turn",
         )?;
+        let mut replies = self.last_replies(session_id)?;
         Ok(stmt
             .query_map([session_id], |r| {
-                let usage = Usage { input: r.get(2)?, output: r.get(3)?, cache_read: r.get(4)?, cache_write: r.get(5)?, reasoning: r.get(6)? };
-                Ok((r.get(0)?, r.get(1)?, UsageTotals { usage, cost_usd: r.get(7)? }))
+                let turn = r.get(0)?;
+                let usage = Usage { input: r.get(1)?, output: r.get(2)?, cache_read: r.get(3)?, cache_write: r.get(4)?, reasoning: r.get(5)? };
+                Ok((turn, replies.remove(&turn), UsageTotals { usage, cost_usd: r.get(6)? }))
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
@@ -989,8 +1010,13 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 fn tool_rows(conn: &Connection, session: Option<&str>, unfinished: bool) -> Result<Vec<ToolCall>> {
-    let mut stmt = conn.prepare("SELECT session_id,call_id,name,input,status,output,started_at,finished_at FROM tool_calls WHERE (?1 IS NULL OR session_id=?1) AND (NOT ?2 OR status IN ('intent','running')) ORDER BY session_id,started_at,call_id")?;
-    Ok(stmt.query_map(params![session, unfinished], |r| tool_row(conn, r))?.collect::<rusqlite::Result<_>>()?)
+    // A term per filter given: `?1 IS NULL OR session_id=?1` can't use an index, and read every session's calls.
+    let from = if unfinished { "tool_calls INDEXED BY tool_calls_unfinished WHERE status IN ('intent','running')" } else { "tool_calls WHERE true" };
+    let only = if session.is_some() { "AND session_id=?1" } else { "" };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT session_id,call_id,name,input,status,output,started_at,finished_at FROM {from} {only} ORDER BY session_id,started_at,call_id"
+    ))?;
+    Ok(stmt.query_map(rusqlite::params_from_iter(session), |r| tool_row(conn, r))?.collect::<rusqlite::Result<_>>()?)
 }
 /// A `tool_calls` row selected as `session_id,call_id,name,input,status,output,started_at,finished_at`.
 fn tool_row(conn: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<ToolCall> {

@@ -2,6 +2,7 @@
 
 mod attach;
 mod disclaim;
+mod fd_limit;
 mod generated;
 mod log_cap;
 mod permissions;
@@ -640,6 +641,9 @@ fn main() -> std::process::ExitCode {
     // forks: then this is the detached daemon, re-executed).
     let daemonized = disclaim::at_start();
     let cli = Cli::parse();
+    if matches!(&cli.command, Some(Command::Server { .. } | Command::Otto { .. })) {
+        fd_limit::raise();
+    }
     // otto runs as itself: its own runtime, logging and exit code.
     if let Some(Command::Otto { args }) = cli.command {
         return otto_cli::main_from(std::iter::once("otto".into()).chain(args).collect());

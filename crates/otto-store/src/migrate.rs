@@ -135,6 +135,28 @@ fn events(tx: &Transaction<'_>, log: &impl Fn(&str)) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const INDEXED: i64 = 6;
+/// What every start and every opened session looks up, without reading the whole (multi-GB) history: unfinished
+/// calls, calls that started a background job, and a session's items by role.
+pub(crate) const INDEXES: [&str; 3] = [
+    "CREATE INDEX tool_calls_unfinished ON tool_calls(session_id,started_at,call_id) WHERE status IN ('intent','running')",
+    "CREATE INDEX tool_calls_jobs ON tool_calls(session_id,started_at,call_id) WHERE status='done' AND (name='shell' OR name LIKE 'generate%') AND json_extract(output,'$.metadata.job_id') IS NOT NULL",
+    "CREATE INDEX items_role ON items(session_id,role,seq,item_id)",
+];
+
+/// Migration 6: builds [`INDEXES`], a step each (they read the whole tables once: about a minute for 9 GB).
+pub(crate) fn indexed(tx: &Transaction<'_>, progress: &dyn Fn(Migration)) -> Result<()> {
+    let start = Instant::now();
+    let of = INDEXES.len() as u32;
+    progress(Migration::Step { done: 0, of });
+    for (done, sql) in (1..).zip(INDEXES) {
+        tx.execute_batch(sql)?;
+        tracing::info!(done, of, elapsed_ms = start.elapsed().as_millis(), "store migration: indexes");
+        progress(Migration::Step { done, of });
+    }
+    Ok(())
+}
+
 /// Gives the space the migration freed back to the file system.
 pub(crate) fn vacuum(connection: &Connection) -> Result<()> {
     let start = Instant::now();

@@ -21,6 +21,7 @@ mod step;
 mod subagents;
 mod title;
 mod tools;
+mod unavailable;
 mod undo;
 mod usage;
 pub use otto_tools::attachments;

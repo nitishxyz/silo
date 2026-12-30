@@ -335,7 +335,11 @@ impl Context {
     }
 }
 pub(crate) async fn spawn(runtime: Runtime, row: otto_store::Session) -> Result<SessionHandle> {
-    let model = runtime.0.config.models.resolve(&row.provider, &row.model)?;
+    // Its history opens whatever became of its model (withdrawn from the plan, signed out).
+    let model = runtime.0.config.models.resolve(&row.provider, &row.model).unwrap_or_else(|error| {
+        tracing::warn!(session = %row.id, %error, "session model unavailable");
+        crate::unavailable::model(&runtime.0.config.models, &row)
+    });
     let project = row.project_id.clone();
     let root = runtime.db(move |s| Ok(s.project(&project)?.ok_or(Error::Closed)?.root)).await?;
     let root = std::path::PathBuf::from(root);

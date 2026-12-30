@@ -86,4 +86,6 @@ CREATE INDEX undo_edits_path ON undo_edits(session_id,path,id);
 CREATE TABLE blob_candidates (sha256 TEXT PRIMARY KEY) WITHOUT ROWID;
 "#,
     ),
+    // Lookup indexes, built by `migrate::indexed`.
+    (6, ""),
 ];

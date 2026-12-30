@@ -1001,6 +1001,11 @@ Idle ─prompt─▶ Building ─▶ Streaming ─tool calls─▶ Gating(approv
   ~9 s for 1 GB here). Nothing `session.view` or event replay reads is pruned: items, item versions, tool calls and
   non-delta events stay, as do media blobs, which make up most of a large store (a 1 GB one here: 0.7 GB of
   referenced blobs, no orphans).
+- Lookup indexes (schema 6, `migrate::INDEXES`): unfinished calls, calls that started background jobs, items by role.
+  A start and each opened session read only those rows; before, both scanned every session's calls under the
+  store's lock (38 s to start and seconds per agent block on a 9 GB history).
+- A session opens even when its model can't be resolved (withdrawn from the plan, signed out): its history shows,
+  another model can be picked, and a turn fails with the reason (`unavailable.rs`).
 - Tool journal: `intent` before executing, `outcome` before the result item, both fsynced. On restart, an intent
   without an outcome becomes a `ToolResult{is_error, "outcome unknown"}` and is never re-run.
 - Turns interrupted by a daemon restart are marked `interrupted`; the user resumes them explicitly.

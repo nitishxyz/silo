@@ -697,7 +697,15 @@ async fn serve(config: Config, start: Start) -> anyhow::Result<()> {
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else { continue };
+                let stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    // Out of descriptors: the connection stays pending, so an immediate retry would spin.
+                    Err(error) => {
+                        tracing::error!("accept failed; retrying: {error}");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
+                };
                 match stream.peer_cred() {
                     Ok(cred) if cred.uid() == uid.as_raw() => {}
                     // Root: admitted only as the login server (`conn::accept`).
