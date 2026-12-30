@@ -15,7 +15,7 @@ tool!(
     Search,
     spec(
         "search",
-        "Search file contents. Use this instead of grep, rg or find -exec grep in the shell: it is faster, skips .gitignore'd and binary files, never hits a command timeout, and always reads the files as they are now. Prints path:line:text like grep -rn. Example: {\"pattern\":\"fn (run|call)\\\\b\",\"paths\":[\"crates\",\"docs\"],\"globs\":[\"*.rs\",\"!**/tests/**\"],\"context\":3}. Naming a file or a gitignored folder in path searches it too.",
+        "Search file contents. Use this instead of grep, rg or find -exec grep in the shell: it is faster, skips .gitignore'd and binary files, and always searches the files as they are now. Prints path:line:text like grep -rn. Example: {\"pattern\":\"fn (run|call)\\\\b\",\"paths\":[\"crates\",\"docs\"],\"globs\":[\"*.rs\",\"!**/tests/**\"],\"context\":3}. Naming a file or a gitignored folder in path searches it too.",
         json!({
             "pattern":{"type":"string","description":"Regex (Rust syntax: a|b, \\bword\\b), matched within one line"},
             "literal":{"type":"boolean","description":"Match pattern as plain text (grep -F)"},
@@ -28,7 +28,7 @@ tool!(
             "context":{"type":"integer","minimum":0,"description":"Lines to show around each match (grep -C)"},
             "files_only":{"type":"boolean","description":"Only the paths of matching files (grep -l)"},
             "definitions_first":{"type":"boolean","description":"List lines defining the match (fn, struct, class, type…) before its uses"},
-            "max_results":{"type":"integer","minimum":1,"description":"Default 100; the output says when there are more"}
+            "max_results":{"type":"integer","minimum":1,"description":"Default 100, at most 10000; the output says when there are more"}
         }),
         &["pattern"],
         Effects::READ
@@ -137,6 +137,9 @@ async fn run(input: Value, cx: ToolCx) -> Result<ToolOutput, ToolError> {
             let what = if options.files_only { "files" } else { "matches" };
             let _ = writeln!(text, "[stopped at {max} {what}, there are more: narrow the search or raise max_results]");
         }
+        if definitions && matches_seen(&found) > MAX_RANKED {
+            let _ = writeln!(text, "[definitions looked for in the first {MAX_RANKED} matches only]");
+        }
         text.push_str(&notes(&[files.errors, found.errors].concat(), files.cut || found.cut));
         (text, matches)
     })
@@ -193,6 +196,10 @@ fn find(
     (listing, found)
 }
 
+fn matches_seen(found: &Found) -> usize {
+    found.hits.iter().map(|(_, hits)| hits.len()).sum()
+}
+
 /// The text, how many matches (or files) it has, and whether there are more.
 fn render(scope: &Scope, files: &[File], found: &Found, options: &engine::Options, max: usize) -> (String, usize, bool) {
     let mut text = String::new();
@@ -202,7 +209,7 @@ fn render(scope: &Scope, files: &[File], found: &Found, options: &engine::Option
         }
         return (text, found.hits.len().min(max), found.hits.len() > max);
     }
-    let total: usize = found.hits.iter().map(|(_, h)| h.len()).sum();
+    let total = matches_seen(found);
     let mut left = max;
     for definitions in [true, false] {
         for (i, hits) in &found.hits {
