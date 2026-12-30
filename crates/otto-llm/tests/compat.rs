@@ -209,7 +209,7 @@ fn dialect_request_shapes() {
 
 #[test]
 fn dialect_table_and_base_urls() {
-    for id in ["openrouter", "deepseek", "moonshotai", "zai", "minimax", "ollama", "lmstudio", "custom"] {
+    for id in ["openrouter", "deepseek", "moonshotai", "zai", "minimax", "opencode", "opencode-go", "ollama", "lmstudio", "custom"] {
         assert!(compat::dialect(id).is_some(), "{id}");
     }
     assert_eq!(dialect("minimax").wire, compat::Wire::Anthropic);
@@ -217,6 +217,8 @@ fn dialect_table_and_base_urls() {
     assert_eq!(dialect("ollama").base(Some("127.0.0.1:11500")).unwrap(), "http://127.0.0.1:11500/v1");
     assert_eq!(dialect("lmstudio").base(Some("http://box:1234/v1/")).unwrap(), "http://box:1234/v1");
     assert_eq!(dialect("deepseek").base(None).unwrap(), "https://api.deepseek.com");
+    assert_eq!(dialect("opencode").base(None).as_deref(), Some("https://opencode.ai/inference/openai/v1"));
+    assert_eq!(dialect("opencode-go").session_header, Some("x-opencode-session"));
 }
 
 /// Serve one canned HTTP response per connection.
@@ -248,4 +250,60 @@ async fn local_discovery_lists_models_and_tolerates_absent_servers() {
     assert!(compat::discover(dialect("lmstudio"), "http://127.0.0.1:9/v1", &http, None).await.is_empty());
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
     assert!(compat::discover(dialect("deepseek"), "https://api.deepseek.com", &http, None).await.is_empty(), "no discovery for hosted APIs");
+}
+
+#[tokio::test]
+async fn opencode_sends_the_session_and_identifies_as_silo() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut raw = Vec::new();
+        loop {
+            let mut buf = [0; 4096];
+            let read = socket.read(&mut buf).await.unwrap();
+            raw.extend_from_slice(&buf[..read]);
+            let text = String::from_utf8_lossy(&raw);
+            let Some((head, rest)) = text.split_once("\r\n\r\n") else { continue };
+            let length = head.to_lowercase().lines().find_map(|line| line.strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+            if read == 0 || rest.len() >= length {
+                break;
+            }
+        }
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let reply =
+            format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        socket.write_all(reply.as_bytes()).await.unwrap();
+        String::from_utf8(raw).unwrap()
+    });
+    let info = ModelInfo {
+        id: "kimi-k3".into(),
+        provider: "opencode-go".into(),
+        name: "Kimi K3".into(),
+        caps: Caps::default(),
+        pricing: None,
+        list_pricing: None,
+    };
+    let model = compat::CompatModel::new(compat::CompatConfig {
+        dialect: dialect("opencode-go"),
+        base_url: format!("http://{address}/v1"),
+        auth: Some(otto_llm::auth::CredentialSource::api_key("oc_sk_test")),
+        model: info,
+        http: otto_llm::http::HttpClient::new().unwrap(),
+        retry: otto_llm::http::RetryPolicy { max_attempts: 1, ..otto_llm::http::RetryPolicy::default() },
+        idle_timeout: std::time::Duration::from_secs(5),
+    });
+    let events: Vec<_> = model
+        .stream(Request { model: "kimi-k3".into(), ..Request::default() }, CallCx { session: Some("ses_abc".into()), ..CallCx::default() })
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    let request = seen.await.unwrap();
+    let lower = request.to_lowercase();
+    assert!(request.starts_with("POST /v1/chat/completions "), "{request}");
+    assert!(lower.contains("x-opencode-session: ses_abc"), "{request}");
+    assert!(lower.contains("user-agent: silo/"), "{request}");
+    assert!(lower.contains("authorization: bearer oc_sk_test"), "{request}");
 }

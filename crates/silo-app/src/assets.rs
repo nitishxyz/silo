@@ -88,6 +88,7 @@ icons!(
     "provider-moonshotai",
     "provider-zai",
     "provider-minimax",
+    "provider-opencode",
     "provider-ollama",
     "provider-lmstudio",
     "provider-higgsfield",

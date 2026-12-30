@@ -2788,6 +2788,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -3204,6 +3219,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -3703,6 +3733,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -4145,6 +4190,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -4650,6 +4710,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -5071,6 +5146,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -5489,6 +5579,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -5910,6 +6015,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -6369,6 +6489,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -6817,6 +6952,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -7006,6 +7156,16 @@
               "null"
             ]
           },
+          "client": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LoginClient"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "device": {
             "default": false,
             "type": "boolean"
@@ -7045,6 +7205,12 @@
                 ]
               },
               "base_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "client_id": {
                 "type": [
                   "string",
                   "null"
@@ -7411,6 +7577,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -7819,6 +8000,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -8029,6 +8225,12 @@
             ]
           },
           "base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_id": {
             "type": [
               "string",
               "null"
@@ -8300,6 +8502,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -8708,6 +8925,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -8903,6 +9135,12 @@
                 ]
               },
               "base_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "client_id": {
                 "type": [
                   "string",
                   "null"
@@ -9181,6 +9419,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -9615,6 +9868,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -10028,6 +10296,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -10436,6 +10719,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -10874,6 +11172,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -11284,6 +11597,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -11749,6 +12077,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -12379,6 +12722,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -12996,6 +13354,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -13446,6 +13819,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -13852,6 +14240,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -14470,6 +14873,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -14883,6 +15301,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -15301,6 +15734,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -15939,6 +16387,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -16469,6 +16932,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -17016,6 +17494,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -17578,6 +18071,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -18084,6 +18592,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -18623,6 +19146,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -19262,6 +19800,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -19660,6 +20213,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -20130,6 +20698,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -20558,6 +21141,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -20993,6 +21591,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -21424,6 +22037,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -21916,6 +22544,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -22314,6 +22957,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -22722,6 +23380,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -23129,6 +23802,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -23535,6 +24223,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -24323,6 +25026,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -25060,6 +25778,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -25466,6 +26199,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -26207,6 +26955,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -26633,6 +27396,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -27043,6 +27821,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -27459,6 +28252,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -27870,6 +28678,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -28280,6 +29103,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -28708,6 +29546,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -29114,6 +29967,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -29886,6 +30754,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -31825,6 +32708,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -32235,6 +33133,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -32662,6 +33575,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -33137,6 +34065,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -33743,6 +34686,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -34158,6 +35116,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -34572,6 +35545,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -34998,6 +35986,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {
@@ -35441,6 +36444,21 @@
               }
             ]
           },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
+          },
           "McpOAuth": {
             "properties": {
               "callback_port": {
@@ -35878,6 +36896,21 @@
                 "type": "object"
               }
             ]
+          },
+          "LoginClient": {
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_id"
+            ],
+            "type": "object"
           },
           "McpOAuth": {
             "properties": {

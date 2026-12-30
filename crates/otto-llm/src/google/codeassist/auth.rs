@@ -49,6 +49,7 @@ pub static SPEC: SubscriptionSpec = SubscriptionSpec {
         rejected: flows::rejected_on_invalid_grant,
         rejected_message: Some("Google sign-in expired. Sign in again."),
     },
+    tokens: None,
     credential: flows::plain_credential,
     finish: Some(finish),
     plan: flows::no_plan,

@@ -295,6 +295,9 @@ pub enum Method {
         /// the browser cannot reach): `Pending` with `accepts_code`, finished by `auth.login_complete`.
         #[serde(default)]
         paste: bool,
+        /// The user's own OAuth client, for a provider whose status has a `client_id`; saved before signing in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<crate::LoginClient>,
     },
     #[serde(rename = "auth.login_complete")]
     AuthLoginComplete { login_id: String, code: Option<String> },
@@ -503,6 +506,12 @@ impl std::fmt::Debug for Method {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut value = serde_json::to_value(self).map_err(|_| std::fmt::Error)?;
         match self {
+            Self::AuthLogin { client: Some(_), .. } => {
+                value["params"]["client"]["client_secret"] = Value::String("[REDACTED]".into());
+                if value["params"]["api_key"].is_string() {
+                    value["params"]["api_key"] = Value::String("[REDACTED]".into());
+                }
+            }
             Self::AuthLogin { api_key: Some(_), .. } | Self::MediaSetKey { api_key: Some(_), .. } => {
                 value["params"]["api_key"] = Value::String("[REDACTED]".into());
             }

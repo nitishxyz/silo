@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle, FontWeight, Hsla, SharedString, Stateful, Window, div, point, prelude::*, px,
     rgb,
 };
-use otto_proto::{AuthMode, AuthStatus, LoginCallback, LoginResult, Method};
+use otto_proto::{AuthMode, AuthStatus, LoginCallback, LoginClient, LoginResult, Method};
 use silo_client::callback::{CallbackForward, ForwardError};
 
 use super::{
@@ -167,6 +167,8 @@ struct Dialog {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
     ApiKey,
+    /// The user's own OAuth client, for a plan Silo has none for yet: its ID, and the secret under it.
+    Client,
     /// A local or custom server's address (and, for `custom`, an optional key).
     Endpoint,
     Login {
@@ -220,7 +222,14 @@ fn pending_step(flow: Flow, accepts_code: bool, remote: bool, forward: Option<Re
     }
 }
 
-const WARNING: &str = "Google's Antigravity terms forbid third-party use. Your Google account may be suspended.";
+/// What to know before signing in to `provider`, if anything.
+fn warning(provider: &str) -> Option<&'static str> {
+    match provider {
+        "antigravity" => Some("Google's Antigravity terms forbid third-party use. Your Google account may be suspended."),
+        "google-ai-plan" => Some("On this plan Google logs prompts, code and responses, and people may review them to improve its models."),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gate {
@@ -232,11 +241,11 @@ enum Gate {
     Close,
 }
 
-/// `Sign in` (`answer: None`) and the warning's Continue / Cancel. Providers whose
-/// terms forbid third-party use ask before the browser opens.
+/// `Sign in` (`answer: None`) and the warning's Continue / Cancel. Providers with
+/// a [`warning`] ask before the browser opens.
 fn gate(provider: &str, answer: Option<bool>) -> Gate {
     match answer {
-        None if provider == "antigravity" => Gate::Ask,
+        None if warning(provider).is_some() => Gate::Ask,
         None | Some(true) => Gate::Start,
         Some(false) => Gate::Close,
     }
@@ -306,13 +315,25 @@ fn forward_route<'a>(target: &'a Otto, result: &'a LoginResult) -> Option<(&'a s
     }
 }
 
-fn subscription_login(provider: String, device: bool) -> Method {
-    Method::AuthLogin { provider, mode: AuthMode::Subscription, api_key: None, device, base_url: None, paste: false }
+/// What is missing in the client the user typed, given the `saved` one's ID.
+fn client_problem(client: &LoginClient, saved: &str) -> Option<&'static str> {
+    let id = client.client_id.trim();
+    if id.is_empty() {
+        Some("Enter the client ID")
+    } else if client.client_secret.trim().is_empty() && id != saved {
+        Some("Enter the client secret")
+    } else {
+        None
+    }
+}
+
+fn subscription_login(provider: String, device: bool, client: Option<LoginClient>) -> Method {
+    Method::AuthLogin { provider, mode: AuthMode::Subscription, api_key: None, device, base_url: None, paste: false, client }
 }
 
 /// A browser login whose page shows a code to paste: for a remote host the browser's redirect can't reach.
 fn paste_login(provider: String) -> Method {
-    Method::AuthLogin { provider, mode: AuthMode::Subscription, api_key: None, device: false, base_url: None, paste: true }
+    Method::AuthLogin { provider, mode: AuthMode::Subscription, api_key: None, device: false, base_url: None, paste: true, client: None }
 }
 
 /// Providers with such a paste login (Google's remote flow); others paste their loopback address.
@@ -342,6 +363,7 @@ fn plan(provider: &str) -> &'static str {
         "xai" => "SuperGrok",
         "kimi-code" => "Kimi membership",
         "antigravity" => "Google account",
+        "google-ai-plan" => "Google AI Ultra",
         _ => "Subscription",
     }
 }
@@ -373,7 +395,8 @@ fn connection_label(status: &AuthStatus) -> String {
                 None => format!("Connected · {plan}"),
             }
         }
-        _ => "Connected · API key".into(),
+        // OpenCode's key says what pays for it: Go, or the workspace's credits.
+        _ => format!("Connected · {}", status.plan.as_deref().unwrap_or("API key")),
     }
 }
 
@@ -383,6 +406,7 @@ fn offer(status: &AuthStatus) -> &'static str {
         "ollama" | "lmstudio" => "Local, no key needed",
         "custom" => "OpenAI-compatible server",
         p if status.modes.contains(&AuthMode::Subscription) => plan(p),
+        "opencode" => "Go or pay as you go",
         _ => "API key",
     }
 }
@@ -398,6 +422,7 @@ fn key_hint(provider: &str) -> String {
         "moonshotai" => "Create one on the Moonshot platform".into(),
         "zai" => "Create one on the Z.ai platform".into(),
         "minimax" => "Create one on the MiniMax platform".into(),
+        "opencode" => "Create one in the OpenCode Console".into(),
         other => format!("Paste your {} key", super::view::provider_name(other)),
     }
 }
@@ -417,21 +442,23 @@ fn key_placeholder(provider: &str) -> &'static str {
     match provider {
         "anthropic" => "sk-ant-…",
         "openai" => "sk-…",
+        "opencode" => "oc_sk_…",
         _ => "Paste an API key",
     }
 }
 
-fn logo(provider: &str) -> &'static str {
+pub(super) fn logo(provider: &str) -> &'static str {
     match provider {
         "anthropic" => "provider-anthropic",
         "openai" => "provider-openai",
-        "google" | "antigravity" => "provider-google",
+        "google" | "antigravity" | "google-ai-plan" => "provider-google",
         "xai" => "provider-xai",
         "openrouter" => "provider-openrouter",
         "deepseek" => "provider-deepseek",
         "moonshotai" | "kimi-code" => "provider-moonshotai",
         "zai" => "provider-zai",
         "minimax" => "provider-minimax",
+        "opencode" => "provider-opencode",
         "ollama" => "provider-ollama",
         "lmstudio" => "provider-lmstudio",
         "custom" => "plug",
@@ -594,7 +621,7 @@ impl AgentPane {
             dialog.focus_pending = false;
             let target = match &dialog.step {
                 Step::ApiKey => self.key_field.read(cx).focus_handle(cx),
-                Step::Endpoint => self.url_field.read(cx).focus_handle(cx),
+                Step::Endpoint | Step::Client => self.url_field.read(cx).focus_handle(cx),
                 Step::Login { flow: Flow::Code | Flow::Paste, .. } => self.code_field.read(cx).focus_handle(cx),
                 Step::Login { .. } | Step::Blocked(_) | Step::Warning => dialog.focus.clone(),
             };
@@ -665,6 +692,22 @@ impl AgentPane {
             self.key_field.update(cx, |i, cx| {
                 i.clear(cx);
                 i.set_placeholder("API key (optional)", cx);
+                i.set_submit_circle(false, cx);
+                i.set_validate(None, cx);
+            });
+        }
+        if step == Step::Client {
+            let saved = self.login_client(&provider).unwrap_or_default();
+            let secret = if saved.is_empty() { "Client secret" } else { "Client secret (saved)" };
+            self.url_field.update(cx, |i, cx| {
+                i.clear(cx);
+                i.set_placeholder("Client ID", cx);
+                i.set_validate(None, cx);
+                i.set_text(&saved, cx);
+            });
+            self.key_field.update(cx, |i, cx| {
+                i.clear(cx);
+                i.set_placeholder(secret, cx);
                 i.set_submit_circle(false, cx);
                 i.set_validate(None, cx);
             });
@@ -743,6 +786,11 @@ impl AgentPane {
         }
     }
 
+    /// The saved OAuth client ID of a provider that signs in with the user's own (empty: none saved).
+    fn login_client(&self, provider: &str) -> Option<String> {
+        self.catalog.as_ref()?.auth.iter().find(|a| a.provider == provider)?.client_id.clone()
+    }
+
     /// `Sign in` on a row, or the warning's answer (see `gate`).
     fn sign_in(&mut self, provider: String, answer: Option<bool>, cx: &mut Context<Self>) {
         match gate(&provider, answer) {
@@ -751,7 +799,8 @@ impl AgentPane {
                 self.signin.confirm = None;
                 self.open_dialog(provider, Step::Warning, cx);
             }
-            Gate::Start => self.start_subscription(provider, false, cx),
+            Gate::Start if self.login_client(&provider).is_some() => self.open_dialog(provider, Step::Client, cx),
+            Gate::Start => self.start_subscription(provider, false, None, cx),
             Gate::Close => self.close_dialog(cx),
         }
     }
@@ -791,11 +840,11 @@ impl AgentPane {
         match (&dialog.step, dialog.spent) {
             (Step::Login { .. }, true) => {
                 let device = dialog.device;
-                self.start_subscription(provider, device, cx);
+                self.start_subscription(provider, device, None, cx);
             }
             (Step::Blocked(blocked), _) => {
                 if blocked.use_code() {
-                    self.start_subscription(provider, true, cx);
+                    self.start_subscription(provider, true, None, cx);
                 }
             }
             // Either field's ⏎: the address must be valid; the key is optional.
@@ -808,6 +857,14 @@ impl AgentPane {
                 let key = (provider == "custom").then(|| self.key_field.read(cx).text(cx)).filter(|k| !k.is_empty());
                 self.set_dialog_busy(true);
                 self.save_endpoint(provider, url, key, cx);
+            }
+            // Either field's ⏎. A saved client's secret may stay empty.
+            (Step::Client, _) => {
+                let client = LoginClient { client_id: self.url_field.read(cx).text(cx), client_secret: self.key_field.read(cx).text(cx) };
+                match client_problem(&client, &self.login_client(&provider).unwrap_or_default()) {
+                    Some(problem) => self.dialog_error(problem.into(), false, cx),
+                    None => self.start_subscription(provider, false, Some(client), cx),
+                }
             }
             (Step::ApiKey, _) => {
                 let Some(key) = value else { return };
@@ -875,6 +932,7 @@ impl AgentPane {
                     device: false,
                     base_url: None,
                     paste: false,
+                    client: None,
                 })
                 .await
             },
@@ -904,6 +962,7 @@ impl AgentPane {
                     device: false,
                     base_url: Some(url),
                     paste: false,
+                    client: None,
                 })
                 .await
             },
@@ -925,7 +984,7 @@ impl AgentPane {
     /// `Sign in`: start the subscription login (`device`: ask for a device
     /// code); its next step opens in the dialog. A remote target's browser
     /// login first forwards its callback port here, before the page opens.
-    fn start_subscription(&mut self, provider: String, device: bool, cx: &mut Context<Self>) {
+    fn start_subscription(&mut self, provider: String, device: bool, client: Option<LoginClient>, cx: &mut Context<Self>) {
         self.cancel_login(cx);
         let attempt = self.signin.attempt;
         self.signin.error = None;
@@ -937,10 +996,12 @@ impl AgentPane {
         }
         let p = provider.clone();
         let target = self.target.clone();
+        // Its fields stay editable when the login can't start.
+        let editable = client.is_some();
         self.run(
             cx,
             move |c| async move {
-                let result = c.call_typed::<LoginResult>(subscription_login(p.clone(), device)).await?;
+                let result = c.call_typed::<LoginResult>(subscription_login(p.clone(), device, client)).await?;
                 let forward = match forward_route(&target, &result) {
                     Some((id, callback)) => {
                         let started = match client::dialer(id).await {
@@ -997,6 +1058,7 @@ impl AgentPane {
                             _ => url,
                         };
                         cx.open_url(&url);
+                        this.key_field.update(cx, |e, cx| e.clear(cx));
                         let placeholder = if flow == Flow::Paste { "Paste the address you were sent to" } else { "Paste the code" };
                         this.code_field.update(cx, |e, cx| {
                             e.clear(cx);
@@ -1011,7 +1073,7 @@ impl AgentPane {
                     }
                     Err(error) => {
                         if this.dialog_open() {
-                            this.dialog_error(short(&error), true, cx);
+                            this.dialog_error(short(&error), !editable, cx);
                         } else {
                             this.signin.error = Some((provider, short(&error)));
                         }
@@ -1328,6 +1390,11 @@ impl AgentPane {
         let (title, line, primary) = match &step {
             Step::ApiKey if media.is_some() => (format!("{name} API key"), super::media_setup::key_hint(&provider).to_owned(), "Save"),
             Step::ApiKey => (format!("{name} API key"), key_hint(&provider), "Save"),
+            Step::Client => (
+                format!("Sign in with {name}"),
+                "Enter the ID and secret of a Google OAuth client approved for this plan. They stay on this machine.".to_owned(),
+                "Continue",
+            ),
             Step::Endpoint if provider == "custom" => (format!("Connect {name}"), "Any OpenAI-compatible server".to_owned(), "Save"),
             Step::Endpoint => (format!("Connect {name}"), format!("Where {name} runs; no key needed"), "Save"),
             Step::Login { flow: Flow::Code, .. } => {
@@ -1336,7 +1403,7 @@ impl AgentPane {
             Step::Login { flow: Flow::Paste, .. } => {
                 ("Finish signing in".to_owned(), "Sign in in your browser, then paste the address it ends on".to_owned(), "Continue")
             }
-            Step::Warning => (format!("Sign in with {name}?"), WARNING.to_owned(), "Continue"),
+            Step::Warning => (format!("Sign in with {name}?"), warning(&provider).unwrap_or_default().to_owned(), "Continue"),
             Step::Login { flow: Flow::Browser, .. } => {
                 ("Finish signing in".to_owned(), "Continue in your browser; this closes when you're done".to_owned(), "Open again")
             }
@@ -1354,7 +1421,7 @@ impl AgentPane {
         let primary = if spent { "Try again" } else { primary };
         let pill = match &step {
             Step::ApiKey => Some(self.key_field.clone()),
-            Step::Endpoint => Some(self.url_field.clone()),
+            Step::Endpoint | Step::Client => Some(self.url_field.clone()),
             Step::Login { flow: Flow::Code | Flow::Paste, .. } => Some(self.code_field.clone()),
             Step::Login { .. } | Step::Blocked(_) | Step::Warning => None,
         };
@@ -1369,8 +1436,8 @@ impl AgentPane {
                     p.set_enabled(!spent, cx);
                     p.set_error(error, cx);
                 });
-                // `custom` adds an optional key under the address.
-                let key = (step == Step::Endpoint && provider == "custom").then(|| {
+                // `custom` adds an optional key under the address, a client its secret.
+                let key = (step == Step::Client || (step == Step::Endpoint && provider == "custom")).then(|| {
                     self.key_field.update(cx, |p, cx| p.set_loading(busy, cx));
                     div().mt(px(6.0)).child(self.key_field.clone())
                 });
@@ -1422,8 +1489,10 @@ impl AgentPane {
                     .into_any_element(),
             ),
         };
-        let has_pill =
-            matches!(&step, Step::ApiKey | Step::Endpoint | Step::Login { flow: Flow::Code | Flow::Paste, .. } | Step::Blocked(_) | Step::Warning);
+        let has_pill = matches!(
+            &step,
+            Step::ApiKey | Step::Client | Step::Endpoint | Step::Login { flow: Flow::Code | Flow::Paste, .. } | Step::Blocked(_) | Step::Warning
+        );
         // The pill carries its own error line; other steps reserve one here.
         let error_line = (!has_pill).then(|| {
             div()
@@ -1550,6 +1619,7 @@ mod tests {
             base_url: None,
             plan: None,
             email: None,
+            client_id: None,
         }
     }
 
@@ -1573,8 +1643,10 @@ mod tests {
             "moonshotai",
             "kimi-code",
             "antigravity",
+            "google-ai-plan",
             "zai",
             "minimax",
+            "opencode",
             "ollama",
             "lmstudio",
             "custom",
@@ -1675,10 +1747,10 @@ mod tests {
         assert_eq!(busy.message(), "Port 1455 is in use on this Mac.");
         assert!(busy.use_code());
         assert!(matches!(
-            subscription_login("openai".into(), busy.use_code()),
-            Method::AuthLogin { ref provider, mode: AuthMode::Subscription, device: true, api_key: None, base_url: None, paste: false } if provider == "openai"
+            subscription_login("openai".into(), busy.use_code(), None),
+            Method::AuthLogin { ref provider, mode: AuthMode::Subscription, device: true, api_key: None, base_url: None, paste: false, client: None } if provider == "openai"
         ));
-        assert!(matches!(subscription_login("openai".into(), false), Method::AuthLogin { device: false, .. }));
+        assert!(matches!(subscription_login("openai".into(), false, None), Method::AuthLogin { device: false, .. }));
         let bind = Blocked::of(&ForwardError::Bind(std::io::Error::other("denied")));
         assert_eq!(bind, Blocked::Bind);
         assert_eq!(bind.message(), "Couldn't listen for the sign-in.");
@@ -1708,7 +1780,17 @@ mod tests {
         // Google's fixed port can't be forwarded: its own paste login instead.
         assert!(pastes("antigravity") && !pastes("openai") && !pastes("xai"));
         assert!(matches!(paste_login("antigravity".into()), Method::AuthLogin { paste: true, device: false, mode: AuthMode::Subscription, .. }));
-        assert!(matches!(subscription_login("antigravity".into(), false), Method::AuthLogin { paste: false, .. }));
+        assert!(matches!(subscription_login("antigravity".into(), false, None), Method::AuthLogin { paste: false, .. }));
+    }
+
+    #[test]
+    fn a_client_needs_its_secret_unless_saved() {
+        let client = |id: &str, secret: &str| LoginClient { client_id: id.into(), client_secret: secret.into() };
+        assert_eq!(client_problem(&client(" ", "s"), ""), Some("Enter the client ID"));
+        assert_eq!(client_problem(&client("a", ""), ""), Some("Enter the client secret"));
+        assert_eq!(client_problem(&client("b", ""), "a"), Some("Enter the client secret"));
+        assert_eq!(client_problem(&client("a", ""), "a"), None);
+        assert_eq!(client_problem(&client("b", "s"), "a"), None);
     }
 
     #[test]
@@ -1719,7 +1801,9 @@ mod tests {
         for provider in ["anthropic", "openai", "xai", "kimi-code", "google"] {
             assert_eq!(gate(provider, None), Gate::Start, "{provider}");
         }
-        assert!(WARNING.starts_with("Google's Antigravity terms forbid third-party use."));
+        assert_eq!(gate("google-ai-plan", None), Gate::Ask);
+        assert!(warning("antigravity").unwrap().starts_with("Google's Antigravity terms forbid third-party use."));
+        assert!(warning("google-ai-plan").unwrap().contains("Google logs prompts"));
     }
 
     #[test]
@@ -1759,6 +1843,10 @@ mod tests {
         sub.email = Some("ada@example.com".into());
         assert_eq!(connection_label(&sub), "Connected · Max · ada@example.com");
         assert_eq!(connection_label(&status("openai", vec![])), "Connected · API key");
+        let mut opencode = status("opencode", vec![AuthMode::ApiKey]);
+        assert_eq!(offer(&opencode), "Go or pay as you go");
+        opencode.plan = Some("Go".into());
+        assert_eq!(connection_label(&opencode), "Connected · Go");
     }
 
     #[test]

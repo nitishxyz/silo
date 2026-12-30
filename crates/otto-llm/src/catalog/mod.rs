@@ -394,7 +394,14 @@ impl Catalog {
     /// when the catalog has neither or lists no price.
     #[must_use]
     pub fn list_pricing(&self, provider: &str, id: &str) -> Option<Pricing> {
-        let models = &self.providers.get(provider)?.models;
+        let mut models = &self.providers.get(provider)?.models;
+        // Models only OpenCode Go has are listed under its own section.
+        if provider == "opencode"
+            && !models.contains_key(id)
+            && let Some(go) = self.providers.get("opencode-go").filter(|go| go.models.contains_key(id))
+        {
+            models = &go.models;
+        }
         let model = models.get(id).or_else(|| {
             models
                 .iter()
@@ -489,6 +496,8 @@ pub fn base_caps(provider: &str) -> Caps {
         "openai" => crate::openai::base_caps(),
         "xai" => crate::openai::xai_caps(),
         "google" => crate::google::base_caps(),
+        #[cfg(feature = "client")]
+        crate::google::plan::PROVIDER => crate::google::plan::base_caps(),
         "antigravity" => Caps { reasoning_replay: true, parallel_tools: true, ..Caps::default() },
         id => crate::compat::dialect(id).map(crate::compat::base_caps).unwrap_or_default(),
     }

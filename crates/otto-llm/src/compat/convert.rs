@@ -48,6 +48,13 @@ impl Assistant {
             match replay {
                 Replay::ReasoningContent => message["reasoning_content"] = reasoning["reasoning_content"].clone(),
                 Replay::ReasoningDetails => message["reasoning_details"] = reasoning["reasoning_details"].clone(),
+                Replay::AsReceived => {
+                    for key in ["reasoning_content", "reasoning_details"] {
+                        if let Some(value) = reasoning.get(key) {
+                            message[key] = value.clone();
+                        }
+                    }
+                }
                 Replay::None => {}
             }
         }
@@ -159,6 +166,14 @@ pub fn request(req: &Request, dialect: &Dialect) -> Result<Value, LlmError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut body = json!({"model":req.model,"messages":messages(req, dialect)?,"stream":true});
+    // Kimi and DeepSeek refuse a tool-call turn without its reasoning (another model's, or none).
+    if dialect.replay == Replay::AsReceived && ["kimi", "deepseek"].iter().any(|m| req.model.starts_with(m)) {
+        for message in body["messages"].as_array_mut().into_iter().flatten() {
+            if message.get("tool_calls").is_some() && message.get("reasoning_content").is_none() {
+                message["reasoning_content"] = json!("");
+            }
+        }
+    }
     if dialect.usage_option {
         body["stream_options"] = json!({"include_usage":true});
     }

@@ -785,6 +785,15 @@ pub enum AuthMode {
     Subscription,
 }
 
+/// An OAuth client the user gives to sign in with (`auth.login`). No `Debug`: it holds a secret.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LoginClient {
+    pub client_id: String,
+    /// Empty keeps the saved one of the same id.
+    #[serde(default)]
+    pub client_secret: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AuthStatus {
     pub provider: String,
@@ -807,6 +816,9 @@ pub struct AuthStatus {
     /// The signed-in account's email, when the sign-in names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// Signing in needs the user's own OAuth client (`auth.login`'s `client`): the saved one's id, empty when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

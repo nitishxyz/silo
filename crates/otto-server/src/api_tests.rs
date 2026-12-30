@@ -40,6 +40,7 @@ async fn discovery_defaults_and_device_login_use_runtime_and_auth() {
             device: true,
             base_url: None,
             paste: false,
+            client: None,
         })
         .await
         .unwrap();
@@ -54,7 +55,8 @@ async fn discovery_defaults_and_device_login_use_runtime_and_auth() {
                 api_key: Some("test".into()),
                 device: true,
                 base_url: None,
-                paste: false
+                paste: false,
+                client: None
             })
             .await
             .is_err()
@@ -67,6 +69,7 @@ async fn discovery_defaults_and_device_login_use_runtime_and_auth() {
         device: false,
         base_url: base_url.map(String::from),
         paste: false,
+        client: None,
     };
     let error = client.call(keyless(None)).await.unwrap_err().to_string();
     assert!(error.contains("bad_request"), "{error}");

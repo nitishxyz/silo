@@ -424,9 +424,10 @@ pub fn list_change(old: &[Row], new: &[Row]) -> ListChange {
 /// Whatever was `seen` keeps its entry time, so nothing enters twice.
 #[must_use]
 pub fn arrivals(old: &[Row], new: &[Row], seen: impl Fn(&str) -> bool) -> Vec<String> {
+    let previous: HashSet<_> = old.iter().map(Row::key).collect();
     let mut out = Vec::new();
     for row in new {
-        if !seen(row.key()) && !old.iter().any(|o| o.key() == row.key()) {
+        if !seen(row.key()) && !previous.contains(row.key()) {
             out.push(row.key().to_owned());
         }
         if let Row::Group(g) = row
@@ -453,7 +454,7 @@ pub struct Span {
     pub seq: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Times {
     spans: HashMap<String, Span>,
     seq: u64,
@@ -2527,6 +2528,20 @@ mod tests {
         assert_eq!(g.lines[0].title, "Thought for 3s");
         assert_eq!(g.lines[0].detail, Some(Detail::Text("hmm".into())));
         assert_eq!(g.summary, "Thought for 3s");
+    }
+
+    #[test]
+    fn long_chat_streaming_only_changes_the_tail() {
+        let message = |n: usize| Row::Text { key: format!("reply-{n}"), text: "reply".into(), streaming: false };
+        let old: Vec<_> = (0..10_000).map(message).collect();
+        let mut new = old.clone();
+        new[9999] = Row::Text { key: "reply-9999".into(), text: "reply continued".into(), streaming: true };
+        assert!(arrivals(&old, &new, |_| false).is_empty());
+        let change = list_change(&old, &new);
+        assert_eq!(change.remeasure, 9999..10_000);
+        assert!(change.splice.is_none());
+        new.push(message(10_000));
+        assert_eq!(arrivals(&old, &new, |_| false), ["reply-10000"]);
     }
 
     #[test]

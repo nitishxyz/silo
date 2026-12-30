@@ -72,6 +72,7 @@ impl Services {
                 }
                 Ok(AuthStatus {
                     modes: self.modes(&status.provider),
+                    client_id: self.providers.login_client(&status.provider),
                     provider: status.provider,
                     mode: if status.mode.as_deref() == Some("subscription") { AuthMode::Subscription } else { AuthMode::ApiKey },
                     signed_in: status.signed_in,
@@ -97,6 +98,7 @@ impl Services {
                 base_url: None,
                 plan: None,
                 email: None,
+                client_id: None,
             });
         }
         if let Some((provider, model)) = otto_core::ModelResolver::default_model(self)
@@ -217,6 +219,9 @@ impl AuthService for Services {
             logins.insert(login_id.clone(), PendingLogin { provider, at: Instant::now(), flow: Some(flow), cancel: Arc::new(Notify::new()) });
             Ok(LoginResult::Pending { url, login_id, user_code, verification_uri, interval_secs, needs_code, callback, accepts_code })
         })
+    }
+    fn set_login_client(&self, provider: String, client: otto_proto::LoginClient) -> AuthFuture<'_, ()> {
+        Box::pin(async move { self.providers.set_login_client(&provider, &client.client_id, &client.client_secret).map_err(rpc) })
     }
     fn login_complete(&self, login_id: String, code: Option<String>) -> AuthFuture<'_, AuthStatus> {
         Box::pin(async move {
@@ -351,7 +356,7 @@ mod tests {
             assert!(!status.signed_in);
             assert_eq!(status.modes, vec![AuthMode::ApiKey, AuthMode::Subscription], "{provider}");
         }
-        for provider in ["kimi-code", "antigravity"] {
+        for provider in ["kimi-code", "antigravity", "google-ai-plan"] {
             assert_eq!(
                 statuses.iter().find(|s| s.provider == provider).unwrap().modes,
                 vec![AuthMode::Subscription],
@@ -359,7 +364,7 @@ mod tests {
             );
         }
         // Every other provider signs in with an API key (optional for local servers).
-        for provider in ["google", "openrouter", "deepseek", "moonshotai", "zai", "minimax", "ollama", "lmstudio", "custom"] {
+        for provider in ["google", "openrouter", "deepseek", "moonshotai", "zai", "minimax", "opencode", "ollama", "lmstudio", "custom"] {
             let status = statuses.iter().find(|s| s.provider == provider).unwrap_or_else(|| panic!("{provider} listed"));
             assert_eq!(status.modes, vec![AuthMode::ApiKey], "{provider}");
         }

@@ -40,6 +40,7 @@ pub static SPEC: SubscriptionSpec = SubscriptionSpec {
         rejected: refresh_rejected,
         rejected_message: Some("Claude OAuth refresh token rejected. Run `otto auth login anthropic` again."),
     },
+    tokens: None,
     credential: build,
     finish: Some(finish),
     plan: stored_plan,

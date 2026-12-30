@@ -748,6 +748,7 @@ async fn run_inner(cx: Arc<Context>, first: QueuedInput, turn: i64, cancel: &Can
             cancel: cancel.clone(),
             session: Some(cx.row.id.clone()),
             retry: Some(RetryHook::new(move |notice| drop(retry_tx.send(notice.clone())))),
+            ..CallCx::default()
         };
         let pending = live.model.stream(request, call);
         tokio::pin!(pending);

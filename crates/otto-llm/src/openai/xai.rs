@@ -72,6 +72,7 @@ pub static SPEC: SubscriptionSpec = SubscriptionSpec {
         rejected: flows::rejected_on_invalid_grant,
         rejected_message: Some("Grok sign-in expired. Sign in again."),
     },
+    tokens: None,
     credential: flows::plain_credential,
     finish: None,
     plan: flows::no_plan,

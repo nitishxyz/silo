@@ -302,8 +302,15 @@ async fn pending_login_reports_its_callback() {
     let f = Fixture::new(vec![]).await;
     let server = f.start().await;
     let client = f.connect().await;
-    let login =
-        |device| Method::AuthLogin { provider: "openai".into(), mode: AuthMode::Subscription, api_key: None, device, base_url: None, paste: false };
+    let login = |device| Method::AuthLogin {
+        provider: "openai".into(),
+        mode: AuthMode::Subscription,
+        api_key: None,
+        device,
+        base_url: None,
+        paste: false,
+        client: None,
+    };
     let browser: LoginResult = client.call_typed(login(false)).await.unwrap();
     assert!(matches!(browser, LoginResult::Pending { callback: Some(LoginCallback { port: 1455, ref path }), .. } if path == "/auth/callback"));
     let device = client.call(login(true)).await.unwrap();

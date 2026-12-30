@@ -47,8 +47,8 @@ fn snapshot_and_wrappers() {
     assert_eq!(parsed.len(), otto_llm::catalog::PROVIDERS.len());
     let catalog = Catalog::global();
     let providers = catalog.providers();
-    // Plus Kimi Code and Google Antigravity, which only the overlay lists.
-    assert_eq!(providers.iter().filter(|p| p.implemented).count(), otto_llm::catalog::PROVIDERS.len() + 2);
+    // Plus Kimi Code, Google Antigravity, the Google AI plan, OpenCode and OpenCode Go, which only the overlay lists.
+    assert_eq!(providers.iter().filter(|p| p.implemented).count(), otto_llm::catalog::PROVIDERS.len() + 5);
     for (id, default) in [("kimi-code", "kimi-k3"), ("antigravity", "gemini-3.1-pro-low")] {
         assert!(!catalog.models(id, Some(otto_llm::catalog::AuthMode::Subscription)).is_empty());
         assert!(catalog.models(id, Some(otto_llm::catalog::AuthMode::ApiKey)).is_empty());
@@ -56,6 +56,10 @@ fn snapshot_and_wrappers() {
         assert_eq!(catalog.merge_remote(id, None, None).first().map(|e| e.info.id.as_str()), Some(default), "subscription_ids fall back");
     }
     assert_eq!(providers.iter().find(|p| p.id == "antigravity").map(|p| p.name.as_str()), Some("Google Antigravity"));
+    assert!(!catalog.models("opencode", Some(AuthMode::ApiKey)).is_empty());
+    assert!(catalog.models("opencode", Some(AuthMode::Subscription)).is_empty());
+    assert_eq!(catalog.default_model("opencode", AuthMode::ApiKey).as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(catalog.default_model("opencode-go", AuthMode::ApiKey).as_deref(), Some("kimi-k3"));
     for id in otto_llm::catalog::PROVIDERS {
         assert!(!catalog.models(id, None).is_empty());
     }

@@ -94,11 +94,25 @@ async fn login(args: LoginArgs, providers: &Providers) -> Result<()> {
             mode = LoginMode::Paste;
         }
     }
-    if provider == "antigravity" && mode != LoginMode::ApiKey {
-        eprintln!("Google's Antigravity terms forbid third-party use. Your Google account may be suspended.");
+    let notice = match provider.as_str() {
+        "antigravity" => Some("Google's Antigravity terms forbid third-party use. Your Google account may be suspended."),
+        otto_llm::google::plan::PROVIDER => {
+            Some("On this plan Google logs prompts, code and responses, and people may review them to improve its models.")
+        }
+        _ => None,
+    };
+    if let Some(notice) = notice.filter(|_| mode != LoginMode::ApiKey) {
+        eprintln!("{notice}");
         if !matches!(prompt("Continue? [y/N]", false).await?.to_ascii_lowercase().as_str(), "y" | "yes") {
             bail!("cancelled");
         }
+    }
+    // A provider that signs in with the user's own OAuth client.
+    if let Some(saved) = providers.login_client(&provider).filter(|_| mode != LoginMode::ApiKey) {
+        let label = if saved.is_empty() { "OAuth client ID".to_owned() } else { format!("OAuth client ID [{saved}]") };
+        let id = Some(prompt(&label, false).await?).filter(|id| !id.is_empty()).unwrap_or_else(|| saved.clone());
+        let label = if id == saved && !saved.is_empty() { "Client secret (empty keeps the saved one)" } else { "Client secret" };
+        providers.set_login_client(&provider, &id, &prompt(label, true).await?)?;
     }
     let mut flow = providers.begin_login(&provider, mode).await?;
     if let Some(url) = &flow.url {
@@ -126,7 +140,10 @@ async fn login(args: LoginArgs, providers: &Providers) -> Result<()> {
         String::new()
     };
     providers.complete_login(flow, &input).await?;
-    eprintln!("Signed in to {provider}.");
+    match providers.status().into_iter().find(|s| s.provider == provider).and_then(|s| s.plan) {
+        Some(plan) => eprintln!("Signed in to {provider} ({plan})."),
+        None => eprintln!("Signed in to {provider}."),
+    }
     Ok(())
 }
 

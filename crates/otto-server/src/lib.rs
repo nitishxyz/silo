@@ -37,6 +37,10 @@ pub trait AuthService: Send + Sync {
         base_url: Option<String>,
         paste: bool,
     ) -> AuthFuture<'_, LoginResult>;
+    /// Save the user's own OAuth client before `login`, for a provider that signs in with one.
+    fn set_login_client(&self, provider: String, _client: otto_proto::LoginClient) -> AuthFuture<'_, ()> {
+        Box::pin(async move { Err(otto_proto::RpcError::bad_request(format!("{provider} takes no OAuth client"))) })
+    }
     fn login_complete(&self, login_id: String, code: Option<String>) -> AuthFuture<'_, AuthStatus>;
     /// Drops a pending login, aborting an in-flight `login_complete` for it.
     fn login_cancel(&self, login_id: String) -> AuthFuture<'_, ()>;

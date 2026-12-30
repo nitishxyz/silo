@@ -270,6 +270,7 @@ mod tests {
             base_url: None,
             plan: None,
             email: None,
+            client_id: None,
         }
     }
 

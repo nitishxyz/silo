@@ -67,7 +67,7 @@ impl AgentPane {
     /// Every generated image and video of the session, in transcript order.
     pub(super) fn generated(&self) -> Vec<Shown> {
         let mut out = Vec::new();
-        for row in &self.rows {
+        for row in self.rows.iter() {
             if let Row::Media(s) = row
                 && let Tiles::Ready(media) = &s.tiles
             {

@@ -75,6 +75,21 @@ pub fn rejected_on_invalid_grant(error: &LlmError) -> bool {
     error.message.contains("invalid_grant")
 }
 
+/// An authorization code and what its login sent, for [`CustomTokens`].
+pub struct CodeGrant<'a> {
+    pub code: &'a str,
+    pub verifier: &'a str,
+    pub redirect: &'a str,
+    /// The `nonce` sent with the authorization request, to check in the id token.
+    pub nonce: &'a str,
+}
+/// Token requests that are not plain OAuth (Google's device-bound refresh tokens); they build the
+/// whole credential, so the spec's `credential` and `finish` don't run.
+pub struct CustomTokens {
+    pub exchange: for<'a> fn(Cx<'a>, CodeGrant<'a>) -> Fut<'a, Credential>,
+    pub refresh: for<'a> fn(Cx<'a>, &'a Credential) -> Fut<'a, Credential>,
+}
+
 pub enum Device {
     /// RFC 8628: POST `url` (form `client_id`, scope, `params`), poll the spec's token URL.
     Rfc8628 {
@@ -139,6 +154,8 @@ pub struct SubscriptionSpec {
     /// Send the authorization `state` with the code exchange.
     pub exchange_state: bool,
     pub refresh: Refresh,
+    /// Replaces the code exchange and refresh.
+    pub tokens: Option<CustomTokens>,
     pub credential: Build,
     pub finish: Option<Finish>,
     pub plan: PlanFn,
@@ -163,6 +180,7 @@ pub static SPECS: &[&SubscriptionSpec] = &[
     &crate::compat::kimi::SPEC,
     &crate::google::codeassist::SPEC,
     &crate::openai::xai::SPEC,
+    &crate::google::plan::SPEC,
 ];
 #[must_use]
 pub fn spec(provider: &str) -> Option<&'static SubscriptionSpec> {
@@ -283,6 +301,9 @@ pub async fn refresh(spec: &SubscriptionSpec, dir: &Path, previous: Credential) 
     };
     let client = reqwest::Client::new();
     let cx = Cx { client: &client, dir };
+    if let Some(tokens) = &spec.tokens {
+        return (tokens.refresh)(cx, &previous).await;
+    }
     let mut fields = spec.fields();
     fields.insert("refresh_token".into(), refresh.clone());
     let token =
@@ -309,6 +330,7 @@ pub struct Login {
     spec: &'static SubscriptionSpec,
     verifier: String,
     state: String,
+    nonce: String,
     redirect: String,
     bare_code: bool,
     listener: Option<LoopbackCallback>,
@@ -317,6 +339,12 @@ impl Login {
     /// # Errors
     /// Returns an error if the loopback port cannot be bound or `console` is not offered.
     pub async fn begin(spec: &'static SubscriptionSpec, callback: &Callback, console: bool) -> Result<Self, LlmError> {
+        Self::begin_as(spec, spec.client_id, callback, console).await
+    }
+    /// [`Self::begin`] with another OAuth client than the spec's (one the user gave).
+    /// # Errors
+    /// As [`Self::begin`].
+    pub async fn begin_as(spec: &'static SubscriptionSpec, client_id: &str, callback: &Callback, console: bool) -> Result<Self, LlmError> {
         let authorize = match (console, spec.console) {
             (false, _) => spec.authorize,
             (true, Some(url)) => url,
@@ -331,13 +359,14 @@ impl Login {
         };
         let pair = oauth::pkce_pair();
         let state = oauth::random_state();
+        let nonce = oauth::random_state();
         let scope = spec.scopes.join(" ");
         let mut url = reqwest::Url::parse(authorize).map_err(|_| LlmError::new(ErrorClass::InvalidRequest, "invalid authorization URL"))?;
         {
             let mut query = url.query_pairs_mut();
             query.extend_pairs([
                 ("response_type", "code"),
-                ("client_id", spec.client_id),
+                ("client_id", client_id),
                 ("redirect_uri", &redirect),
                 ("code_challenge", &pair.challenge),
                 ("code_challenge_method", "S256"),
@@ -347,11 +376,11 @@ impl Login {
                 query.append_pair("scope", &scope);
             }
             if spec.nonce {
-                query.append_pair("nonce", &oauth::random_state());
+                query.append_pair("nonce", &nonce);
             }
             query.extend_pairs(spec.params.iter().copied());
         }
-        Ok(Self { url: url.into(), spec, verifier: pair.verifier, state, redirect, bare_code, listener })
+        Ok(Self { url: url.into(), spec, verifier: pair.verifier, state, nonce, redirect, bare_code, listener })
     }
     /// The bound loopback listener, for loopback logins.
     #[must_use]
@@ -370,6 +399,10 @@ impl Login {
             Some(listener) if input.trim().is_empty() => listener.wait(&self.state, LOOPBACK_TIMEOUT).await?,
             _ => oauth::parse_pasted(input, &self.state, self.bare_code)?,
         };
+        if let Some(tokens) = &self.spec.tokens {
+            let grant = CodeGrant { code: &code, verifier: &self.verifier, redirect: &self.redirect, nonce: &self.nonce };
+            return (tokens.exchange)(cx, grant).await;
+        }
         exchange(self.spec, cx, &code, &self.verifier, &self.redirect, Some(&state)).await
     }
 }
@@ -554,6 +587,7 @@ mod tests {
             exchange_encoding: TokenEncoding::Form,
             exchange_state: false,
             refresh: Refresh { encoding: TokenEncoding::Form, rotation, rejected, rejected_message: Some("sign in again") },
+            tokens: None,
             credential: plain_credential,
             finish: None,
             plan: no_plan,

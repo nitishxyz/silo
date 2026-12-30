@@ -5,6 +5,8 @@
 pub mod codeassist;
 pub mod convert;
 #[cfg(feature = "client")]
+pub mod plan;
+#[cfg(feature = "client")]
 pub mod stream;
 
 pub const BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";

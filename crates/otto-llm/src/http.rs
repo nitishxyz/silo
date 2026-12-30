@@ -161,7 +161,7 @@ pub fn body_retry_after(body: &str) -> Option<Duration> {
     })
 }
 
-fn parse_duration(mut value: &str) -> Option<Duration> {
+pub(crate) fn parse_duration(mut value: &str) -> Option<Duration> {
     let mut seconds = 0.0;
     while !value.is_empty() {
         let n = value.find(|c: char| !c.is_ascii_digit() && c != '.')?;
@@ -264,7 +264,7 @@ where
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(cancelled()),
-            result = build_request().send() => result,
+            result = send(build_request(), &cx.headers) => result,
         };
         let error = match result {
             Ok(response) if response.status().is_success() => return Ok(response),
@@ -285,6 +285,23 @@ where
         wait_to_retry(policy, attempt, error, cx).await?;
     }
     unreachable!()
+}
+
+async fn send(request: reqwest::RequestBuilder, extra: &HeaderMap) -> reqwest::Result<Response> {
+    if extra.is_empty() {
+        return request.send().await;
+    }
+    let (client, request) = request.build_split();
+    let mut request = request?;
+    let headers = request.headers_mut();
+    if extra.contains_key(reqwest::header::AUTHORIZATION) {
+        headers.remove("x-api-key");
+        headers.remove("x-goog-api-key");
+    }
+    for (name, value) in extra {
+        headers.insert(name.clone(), value.clone());
+    }
+    client.execute(request).await
 }
 
 pub fn byte_stream_with_idle_timeout(

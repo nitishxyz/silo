@@ -377,6 +377,17 @@ async fn probe_refusal(id: &str) -> Option<TunnelErrCode> {
 const LOCAL_TRIES: u32 = 8;
 const LOCAL_RETRY: std::time::Duration = std::time::Duration::from_millis(750);
 
+// Pure projection produced off the GPUI thread. The visible list shares its rows
+// unless a local prompt needs an optimistic bubble.
+struct Projection {
+    state: FollowerState,
+    times: std::sync::Arc<Times>,
+    rows: std::sync::Arc<Vec<Row>>,
+    todos: Vec<Todo>,
+    needs_media: bool,
+    calls: usize,
+}
+
 pub struct AgentPane {
     pub block_id: String,
     pub focus: FocusHandle,
@@ -432,9 +443,9 @@ pub struct AgentPane {
     branched: Option<branch::Branched>,
     /// The composer's text was just put back after a failed send (its change keeps the notice).
     restored: bool,
-    rows: Vec<Row>,
+    rows: std::sync::Arc<Vec<Row>>,
     /// The transcript as otto has it (`rows` adds the optimistic bubble).
-    built: Vec<Row>,
+    built: std::sync::Arc<Vec<Row>>,
     /// A prompt sent but not yet recorded by otto.
     optimistic: Option<Pending>,
     /// Steers sent but not yet in otto's queue (or landed): the queue bar shows them meanwhile.
@@ -444,7 +455,7 @@ pub struct AgentPane {
     /// Sent at, until the turn is seen running.
     sent_at: Option<Instant>,
     todos: Vec<Todo>,
-    times: Times,
+    times: std::sync::Arc<Times>,
     list: ListState,
     /// The pane's width as last laid out: narrow panes drop secondary items.
     width: std::rc::Rc<std::cell::Cell<f32>>,
@@ -693,14 +704,14 @@ impl AgentPane {
             branching: false,
             branched: None,
             restored: false,
-            rows: Vec::new(),
-            built: Vec::new(),
+            rows: Default::default(),
+            built: Default::default(),
             optimistic: None,
             steers: Vec::new(),
             queue_edits: HashMap::new(),
             sent_at: None,
             todos: Vec::new(),
-            times: Times::default(),
+            times: Default::default(),
             list,
             unseen: false,
             editor,
@@ -1160,9 +1171,9 @@ impl AgentPane {
         self.state = None;
         self.error = None;
         self.notice = None;
-        self.times = if std::mem::take(&mut self.fresh) { Times::live() } else { Times::default() };
-        self.rows.clear();
-        self.built.clear();
+        self.times = std::sync::Arc::new(if std::mem::take(&mut self.fresh) { Times::live() } else { Times::default() });
+        self.rows = Default::default();
+        self.built = Default::default();
         self.todos.clear();
         self.list.reset(1);
         self.activity = crate::motion::Toggle::new(false, crate::motion::UI);
@@ -1232,31 +1243,42 @@ impl AgentPane {
                 Err(_) => return,
             };
             let mut changes = follower.changes();
-            let first = changes.borrow_and_update().clone();
-            let current = this.update(cx, move |this, cx| {
-                if this.generation != generation {
-                    return false;
-                }
-                this.follower = Some(std::sync::Arc::new(follower));
-                this.apply(first, cx);
-                true
-            });
-            if !matches!(current, Ok(true)) {
-                return;
-            }
-            while changes.changed().await.is_ok() {
-                let state = changes.borrow_and_update().clone();
+            let mut follower = Some(std::sync::Arc::new(follower));
+            // One build in flight per pane. Read the latest snapshot only when the
+            // worker starts, coalescing updates without queuing obsolete frames.
+            loop {
+                let Ok(Some((times, cwd, home, media, now))) = this.update(cx, |this, _| {
+                    (this.generation == generation)
+                        .then(|| (this.times.clone(), this.cwd.clone(), this.home.clone(), this.media_keys.status.clone(), this.now()))
+                }) else {
+                    return;
+                };
+                let (receiver, projection) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let state = changes.borrow_and_update().clone();
+                        let projection = Self::project(state, (*times).clone(), cwd, home, media, now);
+                        (changes, projection)
+                    })
+                    .await;
+                changes = receiver;
                 let current = this.update(cx, |this, cx| {
-                    let current = this.generation == generation;
-                    if current {
-                        this.apply(state, cx);
+                    if this.generation != generation {
+                        return false;
                     }
-                    current
+                    if let Some(first) = follower.take() {
+                        this.follower = Some(first);
+                    }
+                    this.apply(projection, cx);
+                    true
                 });
                 if !matches!(current, Ok(true)) {
                     return;
                 }
                 cx.background_executor().timer(Duration::from_millis(16)).await;
+                if changes.changed().await.is_err() {
+                    return;
+                }
             }
         }));
     }
@@ -1316,9 +1338,14 @@ impl AgentPane {
         }
     }
 
-    /// A new projection of the shown session.
-    fn apply(&mut self, state: FollowerState, cx: &mut Context<Self>) {
-        let now = self.now();
+    fn project(
+        state: FollowerState,
+        mut times: Times,
+        fallback: Option<String>,
+        home: Option<String>,
+        media: Option<otto_proto::MediaStatus>,
+        now: u64,
+    ) -> Projection {
         let m = &state.mirror;
         let turn = transcript::effective_turn(m.turn.map(|t| t.1), m.info.status);
         let running = turn == Some(TurnStatus::Running);
@@ -1326,16 +1353,14 @@ impl AgentPane {
             m.pending_approvals.iter().map(|a| (a.call_id.clone(), false)).chain(m.pending_questions.iter().map(|q| (q.call_id.clone(), true)));
         // Calls already running when the session loaded keep otto's start, so their clocks match the parent's.
         let starts: Vec<(String, u64)> = m.tools.iter().filter_map(|(id, t)| t.started_at.map(|at| (id.clone(), Self::pane_ms(at)))).collect();
-        self.times.seed(starts);
+        times.seed(starts);
         // Steps that ran before the session loaded: otto's recorded times.
-        self.times.record(&m.items, &m.part_times);
-        self.times.observe(&m.items, &m.tools, running, waiting.collect(), now);
-        let cwd = if m.info.cwd.is_empty() { self.cwd.clone() } else { Some(m.info.cwd.clone()) };
+        times.record(&m.items, &m.part_times);
+        times.observe(&m.items, &m.tools, running, waiting.collect(), now);
+        let cwd = if m.info.cwd.is_empty() { fallback } else { Some(m.info.cwd.clone()) };
         // `generate_media` lines name their model from the media catalog.
         let any = |name: &str| name == media::ANY_TOOL;
-        if m.tools.values().any(|t| any(&t.name)) || m.items.iter().flat_map(otto_llm::Item::tool_calls).any(|(_, name, _)| any(name)) {
-            self.want_media(None, cx);
-        }
+        let needs_media = m.tools.values().any(|t| any(&t.name)) || m.items.iter().flat_map(otto_llm::Item::tool_calls).any(|(_, name, _)| any(name));
         let rows = transcript::build(&transcript::Input {
             items: &m.items,
             tools: &m.tools,
@@ -1344,20 +1369,32 @@ impl AgentPane {
             retrying: m.retrying.as_ref(),
             compactions: &m.compactions,
             cwd: cwd.as_deref(),
-            home: self.home.as_deref(),
-            times: &self.times,
+            home: home.as_deref(),
+            times: &times,
             now,
             older: m.has_older,
             turns: &m.turns,
-            media: self.media_keys.status.as_ref(),
+            media: media.as_ref(),
         });
-        let mut todos = transcript::todos(&m.items, &m.tools, &self.times, m.todos.as_ref());
+        let mut todos = transcript::todos(&m.items, &m.tools, &times, m.todos.as_ref());
         for todo in &mut todos {
-            todo.step = transcript::display(&todo.step, cwd.as_deref(), self.home.as_deref());
+            todo.step = transcript::display(&todo.step, cwd.as_deref(), home.as_deref());
         }
+        let calls = m.tools.values().filter(|t| t.name == "subagent").count();
+        Projection { state, times: times.into(), rows: rows.into(), todos, needs_media, calls }
+    }
+
+    fn apply(&mut self, projection: Projection, cx: &mut Context<Self>) {
+        let Projection { state, times, rows, todos, needs_media, calls } = projection;
+        self.times = times;
+        if needs_media {
+            self.want_media(None, cx);
+        }
+        let m = &state.mirror;
+        let turn = transcript::effective_turn(m.turn.map(|t| t.1), m.info.status);
+        let running = turn == Some(TurnStatus::Running);
         // Subagents are child sessions: their status comes from the session list
         // (refreshed on otto's `sessions.changed` too).
-        let calls = m.tools.values().filter(|t| t.name == "subagent").count();
         if calls != self.subagent_calls || self.running != running {
             self.subagent_calls = calls;
             self.refresh_sessions(cx);
@@ -1388,7 +1425,7 @@ impl AgentPane {
         cx.notify();
     }
 
-    fn sync_rows(&mut self, rows: Vec<Row>) {
+    fn sync_rows(&mut self, rows: std::sync::Arc<Vec<Row>>) {
         let now = Instant::now();
         let old = std::mem::replace(&mut self.rows, rows);
         // A row that changed in place (a live group's new line) is remeasured: a splice would drop the scroll anchor.
@@ -1439,7 +1476,7 @@ impl AgentPane {
         if transcript::indicator_is_group(&self.rows) {
             self.activity = crate::motion::Toggle::new(false, crate::motion::UI);
         }
-        for row in &self.rows {
+        for row in self.rows.iter() {
             match row {
                 Row::Group(g) if g.live => {
                     self.live_groups.insert(g.key.clone());
@@ -1959,7 +1996,12 @@ impl AgentPane {
         self.queue_edits.retain(|id, edit| queue.iter().any(|q| &q.id == id && Some(q.delivery) != *edit));
         let mut rows = self.built.clone();
         if let Some(p) = self.optimistic.as_ref().filter(|p| !p.text.is_empty()) {
-            rows.push(Row::User { key: OPTIMISTIC.to_owned(), text: p.text.clone(), files: Vec::new(), mentions: p.chips.clone() });
+            std::sync::Arc::make_mut(&mut rows).push(Row::User {
+                key: OPTIMISTIC.to_owned(),
+                text: p.text.clone(),
+                files: Vec::new(),
+                mentions: p.chips.clone(),
+            });
         }
         self.sync_rows(rows);
     }

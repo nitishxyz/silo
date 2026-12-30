@@ -16,7 +16,7 @@ use crate::{
         Catalog, CatalogEntry, ProviderEntry,
         remote::{RemoteModel, RemoteStore},
     },
-    compat::{self, Wire},
+    compat::{self, Wire, opencode},
     google,
     http::{HttpClient, RetryPolicy},
     openai,
@@ -35,9 +35,11 @@ pub const IDS: &[&str] = &[
     google::codeassist::convert::PROVIDER,
     "zai",
     "minimax",
+    opencode::ID,
     "ollama",
     "lmstudio",
     "custom",
+    google::plan::PROVIDER,
 ];
 const XAI_URL: &str = "https://api.x.ai/v1";
 
@@ -54,8 +56,10 @@ pub fn display_name(provider: &str) -> String {
         "moonshotai" => "Kimi".into(),
         compat::kimi::ID => "Kimi Code".into(),
         google::codeassist::convert::PROVIDER => "Antigravity".into(),
+        google::plan::PROVIDER => "Google AI Ultra plan".into(),
         "zai" => "Z.ai".into(),
         "minimax" => "MiniMax".into(),
+        opencode::ID => "OpenCode".into(),
         "lmstudio" => "LM Studio".into(),
         other => {
             let mut c = other.chars();
@@ -91,6 +95,8 @@ pub struct Providers {
     /// The model lists [`REMOTE`] providers reported.
     remote: RemoteStore,
     remote_fetch: RemoteFetch,
+    /// Where OpenCode says whether a key has Go (tests replace it).
+    opencode_usage: String,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     /// Models local servers reported at the last [`Providers::discover_local`].
     local: Arc<RwLock<BTreeMap<String, Vec<String>>>>,
@@ -192,6 +198,7 @@ impl Providers {
             catalog: Arc::new(RwLock::new(catalog)),
             remote: RemoteStore::load(&state_dir),
             remote_fetch: Arc::new(fetch_remote),
+            opencode_usage: opencode::USAGE_URL.into(),
             state_dir,
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             local: Arc::default(),
@@ -336,7 +343,61 @@ impl Providers {
                 changed |= self.refresh_remote_one(provider).await;
             }
         }
-        changed
+        changed | self.refresh_opencode(force).await
+    }
+
+    fn opencode_key(&self) -> Option<String> {
+        match self.credential(opencode::ID) {
+            Ok(Some(Credential::ApiKey { key })) => Some(key),
+            _ => None,
+        }
+    }
+    /// The signed-in OpenCode key's plan; `None` signed out or before its first check.
+    fn opencode_plan(&self) -> Option<opencode::Plan> {
+        opencode::plan(&self.state_dir, &self.opencode_key()?)
+    }
+    /// Check the OpenCode key's plan again when due; whether it changed. Failures keep the last answer.
+    async fn refresh_opencode(&self, force: bool) -> bool {
+        let Some(key) = self.opencode_key().filter(|key| force || opencode::due(&self.state_dir, key)) else { return false };
+        let before = opencode::plan(&self.state_dir, &key);
+        let checked = async {
+            let plan = opencode::fetch_plan(HttpClient::new()?.client(), &self.opencode_usage, &key).await?;
+            opencode::save(&self.state_dir, &key, plan)?;
+            Ok::<_, LlmError>(plan)
+        };
+        match checked.await {
+            Ok(plan) => before != Some(plan),
+            Err(error) => {
+                tracing::debug!(%error, "OpenCode plan check");
+                false
+            }
+        }
+    }
+    /// Whether `id` runs on the Go route: Go includes it, or neither list knows it (never credits by surprise).
+    fn on_go(&self, id: &str) -> bool {
+        if self.opencode_plan() != Some(opencode::Plan::Go) {
+            return false;
+        }
+        let catalog = self.catalog.read().unwrap_or_else(|e| e.into_inner());
+        catalog.entry(opencode::GO, id, None).is_some() || catalog.entry(opencode::ID, id, None).is_none()
+    }
+    /// OpenCode's models: with Go, those it includes first (no charge per token), then the ones that use credits.
+    fn opencode_entries(&self, mode: Option<AuthMode>) -> Vec<CatalogEntry> {
+        let go = self.opencode_plan() == Some(opencode::Plan::Go);
+        let catalog = self.catalog.read().unwrap_or_else(|e| e.into_inner());
+        let mut entries = if go { catalog.models(opencode::GO, mode) } else { Vec::new() };
+        for entry in &mut entries {
+            go_info(&mut entry.info);
+        }
+        for mut entry in catalog.models(opencode::ID, mode) {
+            if !entries.iter().any(|e| e.info.id == entry.info.id) {
+                if go {
+                    entry.info.name.push_str(" (credits)");
+                }
+                entries.push(entry);
+            }
+        }
+        entries
     }
     async fn refresh_remote_one(&self, provider: &'static str) -> bool {
         let (Ok(Some(Credential::OAuth { .. })), Some(spec)) = (self.store.get(provider), flows::spec(provider)) else { return false };
@@ -357,7 +418,8 @@ impl Providers {
     #[must_use]
     pub fn catalog_providers(&self) -> Vec<ProviderEntry> {
         let mut providers = self.catalog.read().unwrap_or_else(|e| e.into_inner()).providers();
-        for dialect in compat::DIALECTS {
+        providers.retain(|p| p.id != opencode::GO);
+        for dialect in compat::DIALECTS.iter().filter(|d| d.id != opencode::GO) {
             if !providers.iter().any(|p| p.id == dialect.id) {
                 providers.push(ProviderEntry {
                     id: dialect.id.into(),
@@ -384,6 +446,10 @@ impl Providers {
             }
             if REMOTE.contains(&entry.id.as_str()) {
                 entries.extend(self.remote_entries(&entry.id, mode));
+                continue;
+            }
+            if entry.id == opencode::ID {
+                entries.extend(self.opencode_entries(mode));
                 continue;
             }
             entries.extend(self.catalog.read().unwrap_or_else(|e| e.into_inner()).models(&entry.id, mode));
@@ -416,10 +482,19 @@ impl Providers {
         {
             return Some(entry.info);
         }
+        if provider == opencode::ID && self.on_go(id) {
+            let mut info = self.catalog.read().unwrap_or_else(|e| e.into_inner()).info_or_fallback(opencode::GO, id, None)?;
+            go_info(&mut info);
+            return Some(info);
+        }
         let catalog = self.catalog.read().unwrap_or_else(|e| e.into_inner());
         if !catalog.providers().iter().any(|entry| entry.id == provider) {
             drop(catalog);
             return Some(self.local_entry(provider, id).info);
+        }
+        // The plan serves only the models Google lists for it.
+        if provider == google::plan::PROVIDER {
+            return catalog.info(provider, id, None);
         }
         catalog.info_or_fallback(provider, id, None)
     }
@@ -436,6 +511,10 @@ impl Providers {
     /// Returns an invalid-request error for unknown providers, or an auth error
     /// with a login hint when credentials are absent.
     pub async fn model(&self, provider: &str, model: &str) -> Result<Arc<dyn Model>, LlmError> {
+        // A key from the environment, or a one-off CLI run: know its plan before spending on it.
+        if provider == opencode::ID {
+            self.refresh_opencode(false).await;
+        }
         self.resolve_model(provider, model)
     }
 
@@ -449,7 +528,8 @@ impl Providers {
         if model.trim().is_empty() {
             return Err(LlmError::new(ErrorClass::InvalidRequest, "model id must not be empty"));
         }
-        let dialect = compat::dialect(provider);
+        let route = if provider == opencode::ID && self.on_go(model) { opencode::GO } else { provider };
+        let dialect = compat::dialect(route);
         let credential = match self.credential(provider)? {
             Some(credential) => credential,
             // Local and custom servers need no key.
@@ -540,9 +620,24 @@ impl Providers {
                     google::codeassist::project::Project::new(http.clone(), project),
                 )))
             }
+            (google::plan::PROVIDER, _) => Arc::new(google::plan::PlanModel::new(google::plan::PlanConfig::new(info, auth, http.clone()))),
+            (opencode::ID, _) => {
+                let catalog = self.catalog.read().unwrap_or_else(|e| e.into_inner());
+                let listed = catalog.entry(route, model, None);
+                Arc::new(opencode::OpenCodeModel::new(opencode::Config {
+                    info,
+                    route: if route == opencode::GO { opencode::GO } else { opencode::ID },
+                    wire: opencode::Wire::of(listed.as_ref().and_then(|e| e.raw["wire"].as_str()), model),
+                    base_url: self.base_url(route).ok_or_else(|| unknown(provider))?,
+                    auth,
+                    http: http.clone(),
+                    retry: retry.clone(),
+                    idle_timeout,
+                })?)
+            }
             (_, Some(dialect)) => {
                 let base_url = self
-                    .base_url(provider)
+                    .base_url(route)
                     .ok_or_else(|| LlmError::new(ErrorClass::InvalidRequest, format!("set a base URL with `otto-silo auth login {provider}`")))?;
                 match dialect.wire {
                     Wire::Anthropic => messages(base_url, auth, mode, info),
@@ -581,7 +676,8 @@ impl Providers {
         let catalog = self.catalog.read().unwrap_or_else(|e| e.into_inner());
         IDS.iter().copied().find_map(|provider| {
             let mode = signed_in(provider)?;
-            catalog.default_model(provider, mode).or_else(|| self.local_models(provider).into_iter().next()).map(|model| (provider.into(), model))
+            let section = if provider == opencode::ID && self.opencode_plan() == Some(opencode::Plan::Go) { opencode::GO } else { provider };
+            catalog.default_model(section, mode).or_else(|| self.local_models(provider).into_iter().next()).map(|model| (provider.into(), model))
         })
     }
 
@@ -605,6 +701,9 @@ impl Providers {
                     Ok(Some(Credential::ApiKey { .. })) => {
                         status.mode = Some("api_key".into());
                         status.signed_in = true;
+                        if provider == opencode::ID {
+                            status.plan = self.opencode_plan().map(|plan| plan.label().into());
+                        }
                     }
                     Ok(Some(Credential::OAuth { expires_at_ms, account_id, extra, .. })) => {
                         status.mode = Some("subscription".into());
@@ -640,6 +739,23 @@ impl Providers {
         }
     }
 
+    /// The OAuth client id saved for a provider whose sign-in uses the user's own client (empty: none yet);
+    /// `None` for every other provider.
+    #[must_use]
+    pub fn login_client(&self, provider: &str) -> Option<String> {
+        (provider == google::plan::PROVIDER).then(|| google::plan::client(&self.state_dir).map(|c| c.client_id).unwrap_or_default())
+    }
+
+    /// Save the OAuth client such a provider signs in with; an empty secret keeps the saved one.
+    /// # Errors
+    /// Other providers, invalid values, or write failures.
+    pub fn set_login_client(&self, provider: &str, id: &str, secret: &str) -> Result<(), LlmError> {
+        if provider != google::plan::PROVIDER {
+            return Err(LlmError::new(ErrorClass::InvalidRequest, format!("{provider} signs in without a client of yours")));
+        }
+        google::plan::save_client(&self.state_dir, id, secret)
+    }
+
     /// The provider's sign-in has a device flow, the way out when no browser opens.
     #[must_use]
     pub fn has_device_login(&self, provider: &str) -> bool {
@@ -672,7 +788,14 @@ impl Providers {
             _ => spec.callbacks.first(),
         };
         if let Some(callback) = callback {
-            match flows::Login::begin(spec, callback, mode == LoginMode::Console).await {
+            let client_id = match provider {
+                google::plan::PROVIDER => {
+                    let missing = || LlmError::new(ErrorClass::InvalidRequest, "Google AI Ultra needs a Google OAuth client ID and secret");
+                    google::plan::client(&self.state_dir).ok_or_else(missing)?.client_id
+                }
+                _ => spec.client_id.to_owned(),
+            };
+            match flows::Login::begin_as(spec, &client_id, callback, mode == LoginMode::Console).await {
                 Ok(login) => {
                     flow.url = Some(login.url.clone());
                     flow.state = LoginState::Pkce(login);
@@ -707,7 +830,12 @@ impl Providers {
                     }
                     return Err(LlmError::new(ErrorClass::Auth, "API key must not be empty"));
                 }
-                Credential::ApiKey { key: input.trim().into() }
+                let key = input.trim();
+                if flow.provider == opencode::ID {
+                    let plan = opencode::fetch_plan(&client, &self.opencode_usage, key).await?;
+                    opencode::save(&self.state_dir, key, plan)?;
+                }
+                Credential::ApiKey { key: key.into() }
             }
             LoginState::Pkce(login) => login.finish(cx, input).await?,
             LoginState::Device(spec, code) => flows::poll_device(spec, cx, &code).await?,
@@ -730,6 +858,12 @@ impl Providers {
         }
         self.store.remove(provider)
     }
+}
+
+/// A Go model as OpenCode's own: covered by the plan, its list price kept for reference.
+fn go_info(info: &mut ModelInfo) {
+    info.provider = opencode::ID.into();
+    info.pricing = Some(crate::Pricing::default());
 }
 
 fn unknown(provider: &str) -> LlmError {
@@ -869,7 +1003,7 @@ mod tests {
     #[tokio::test]
     async fn antigravity_is_subscription_only_with_a_paste_login() {
         let f = Fixture::new();
-        assert_eq!(IDS.len(), 14);
+        assert_eq!(IDS.len(), 16);
         assert_eq!(IDS.iter().position(|p| *p == "antigravity"), IDS.iter().position(|p| *p == "kimi-code").map(|i| i + 1));
         assert_eq!(f.1.login_modes("antigravity"), vec![AuthMode::Subscription]);
         assert!(!f.1.has_device_login("antigravity") && f.1.has_paste_login("antigravity") && !f.1.has_paste_login("kimi-code"));
@@ -890,6 +1024,44 @@ mod tests {
         assert!(f.1.list_models(Some("antigravity"), Some(AuthMode::ApiKey)).is_empty());
         let default = f.1.default_with(None, |p| (p == "antigravity").then_some(AuthMode::Subscription));
         assert_eq!(default, Some(("antigravity".into(), "gemini-3.1-pro-low".into())));
+    }
+
+    #[tokio::test]
+    async fn google_ai_plan_is_available_for_a_browser_sign_in() {
+        let f = Fixture::new();
+        assert_eq!(f.1.login_modes(google::plan::PROVIDER), vec![AuthMode::Subscription]);
+        assert!(f.1.begin_login(google::plan::PROVIDER, LoginMode::ApiKey).await.is_err());
+        // Only with a client the user gave.
+        assert_eq!((f.1.login_client(google::plan::PROVIDER).as_deref(), f.1.login_client("google")), (Some(""), None));
+        assert!(f.1.begin_login(google::plan::PROVIDER, LoginMode::Subscription).await.is_err());
+        let client = "1-mine.apps.googleusercontent.com";
+        assert!(f.1.set_login_client("openai", client, "s").is_err());
+        f.1.set_login_client(google::plan::PROVIDER, client, "s").unwrap();
+        assert_eq!(f.1.login_client(google::plan::PROVIDER).as_deref(), Some(client));
+        let flow = f.1.begin_login(google::plan::PROVIDER, LoginMode::Subscription).await.unwrap();
+        let (callback_port, callback_path) = flow.callback().unwrap();
+        let url = reqwest::Url::parse(flow.url.as_deref().unwrap()).unwrap();
+        assert_eq!(url.origin().ascii_serialization(), "https://accounts.google.com");
+        let query: BTreeMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query.get("client_id").map(|value| value.as_ref()), Some(client));
+        assert_eq!(query.get("code_challenge_method").map(|value| value.as_ref()), Some("S256"));
+        assert!(query.get("scope").is_some_and(|s| s.contains("generative-language.peruserquota")));
+        assert_eq!(query.get("redirect_uri").map(|value| value.as_ref()), Some(format!("http://127.0.0.1:{callback_port}{callback_path}").as_str()));
+        assert!(!flow.needs_input());
+        assert_eq!(f.1.resolve_model(google::plan::PROVIDER, "gemini-helium").err().unwrap().class, ErrorClass::Auth);
+        f.1.store
+            .set(
+                google::plan::PROVIDER,
+                Credential::OAuth { access: "a".into(), refresh: "r".into(), expires_at_ms: 0, account_id: None, extra: serde_json::Value::Null },
+            )
+            .unwrap();
+        let model = f.1.resolve_model(google::plan::PROVIDER, "gemini-helium").unwrap();
+        assert_eq!(model.info().provider, google::plan::PROVIDER.into());
+        assert!(f.1.model_info(google::plan::PROVIDER, "gemini-2.5-pro").is_none());
+        let status = f.1.status().into_iter().find(|s| s.provider == google::plan::PROVIDER).unwrap();
+        assert_eq!(status.plan.as_deref(), Some("AI Ultra"));
+        f.1.logout(google::plan::PROVIDER).unwrap();
+        assert!(!f.1.status().into_iter().find(|s| s.provider == google::plan::PROVIDER).unwrap().signed_in);
     }
 
     #[tokio::test]
@@ -963,6 +1135,69 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2, "only signed-in providers are fetched");
     }
 
+    /// A server answering every request with `status` and `body`.
+    async fn answering(status: &'static str, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/usage", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let _ = tcp.read(&mut [0; 8192]).await;
+                let reply = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = tcp.write_all(reply.as_bytes()).await;
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn opencode_is_one_provider_routed_by_the_keys_plan() {
+        const GO: (&str, &str) = ("200 OK", r#"{"usage":{"monthly":{"status":"ok","percent":5}}}"#);
+        const CREDITS: (&str, &str) = ("403 Forbidden", r#"{"type":"error","error":{"type":"EntitlementError","message":"no Go"}}"#);
+        let mut f = Fixture::new();
+        assert!(!IDS.contains(&opencode::GO) && !f.1.catalog_providers().iter().any(|p| p.id == opencode::GO));
+        let status = |p: &Providers| p.status().into_iter().find(|s| s.provider == opencode::ID).unwrap();
+        let names = |p: &Providers| p.list_models(Some(opencode::ID), Some(AuthMode::ApiKey));
+        let default = |p: &Providers| p.default_with(None, |id| (id == opencode::ID).then_some(AuthMode::ApiKey)).unwrap().1;
+
+        // Refused and unclear answers store nothing.
+        for (code, body) in [("401 Unauthorized", "{}"), ("503 Unavailable", "{}"), ("403 Forbidden", "<html>blocked</html>")] {
+            f.1.opencode_usage = answering(code, body).await;
+            let flow = f.1.begin_login(opencode::ID, LoginMode::ApiKey).await.unwrap();
+            assert!(f.1.complete_login(flow, "oc_sk_go").await.is_err(), "{code}");
+            assert!(f.1.store.get(opencode::ID).unwrap().is_none());
+        }
+
+        f.1.opencode_usage = answering(GO.0, GO.1).await;
+        let flow = f.1.begin_login(opencode::ID, LoginMode::ApiKey).await.unwrap();
+        f.1.complete_login(flow, "oc_sk_go").await.unwrap();
+        assert_eq!(status(&f.1).plan.as_deref(), Some("Go"));
+        assert_eq!(default(&f.1), "kimi-k3");
+        let models = names(&f.1);
+        assert!(models.iter().all(|m| m.provider == opencode::ID.into()));
+        assert_eq!(models.iter().filter(|m| m.id == "kimi-k3").count(), 1, "one entry per model");
+        let kimi = models.iter().find(|m| m.id == "kimi-k3").unwrap();
+        assert!(kimi.name == "Kimi K3" && kimi.pricing == Some(crate::Pricing::default()) && kimi.list_pricing.is_some());
+        assert!(models.iter().any(|m| m.id == "gpt-6.1-sol" && m.name.ends_with("(credits)") && m.pricing != Some(crate::Pricing::default())));
+        assert!(f.1.on_go("kimi-k3") && f.1.on_go("kimi-k3.2-flash") && f.1.on_go("brand-new-model") && !f.1.on_go("gpt-6.1-sol"));
+        assert_eq!(f.1.resolve_model(opencode::ID, "kimi-k3").unwrap().info().provider, opencode::ID.into());
+        assert!(f.1.catalog.read().unwrap().list_pricing(opencode::ID, "kimi-k3.2-flash").is_some());
+
+        // Go ended: found at the next check, and an outage in between changes nothing.
+        f.1.opencode_usage = answering("503 Unavailable", "{}").await;
+        assert!(!f.1.refresh_remote(true).await && status(&f.1).plan.as_deref() == Some("Go"));
+        f.1.opencode_usage = answering(CREDITS.0, CREDITS.1).await;
+        assert!(!f.1.refresh_remote(false).await, "not due yet");
+        assert!(f.1.refresh_remote(true).await);
+        assert_eq!(status(&f.1).plan.as_deref(), Some("Pay as you go"));
+        assert!(!f.1.on_go("kimi-k3") && default(&f.1) == "gpt-6.1-sol");
+        assert!(!names(&f.1).iter().any(|m| m.name.contains("credits") || m.id == "kimi-k3.2-flash"));
+
+        // Another key never inherits the answer.
+        f.1.store.set(opencode::ID, Credential::ApiKey { key: "oc_sk_other".into() }).unwrap();
+        assert_eq!(status(&f.1).plan, None);
+    }
+
     /// The fields a test spec keeps from `spec` (specs are not `Clone`).
     fn clone_spec(spec: &SubscriptionSpec) -> SubscriptionSpec {
         SubscriptionSpec {
@@ -982,6 +1217,7 @@ mod tests {
             exchange_encoding: spec.exchange_encoding,
             exchange_state: spec.exchange_state,
             refresh: spec.refresh,
+            tokens: None,
             credential: spec.credential,
             finish: spec.finish,
             plan: spec.plan,

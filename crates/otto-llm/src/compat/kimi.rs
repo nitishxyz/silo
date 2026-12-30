@@ -28,6 +28,7 @@ pub(super) const DIALECT: Dialect = Dialect {
     tool_stream: false,
     cache: true,
     discovery: None,
+    session_header: None,
 };
 
 impl RemoteModel {
@@ -306,6 +307,7 @@ mod client {
             rejected: flows::rejected_on_auth_status,
             rejected_message: Some("Kimi Code sign-in expired. Sign in again."),
         },
+        tokens: None,
         credential: flows::plain_credential,
         finish: None,
         plan: flows::no_plan,

@@ -11,6 +11,16 @@ fn debug_redacts_credentials_without_changing_serialization() {
             device: false,
             base_url: None,
             paste: false,
+            client: None,
+        },
+        Method::AuthLogin {
+            provider: "google-ai-plan".into(),
+            mode: AuthMode::Subscription,
+            api_key: None,
+            device: false,
+            base_url: None,
+            paste: false,
+            client: Some(LoginClient { client_id: "id".into(), client_secret: "secret-client".into() }),
         },
         Method::AuthLoginComplete { login_id: "login".into(), code: Some("secret-login-code".into()) },
         Method::McpLoginComplete { login_id: "login".into(), code: Some("secret-mcp-code".into()) },
@@ -33,7 +43,9 @@ fn debug_redacts_credentials_without_changing_serialization() {
             enabled: None,
         },
     ];
-    for (method, secret) in methods.into_iter().zip(["secret-api-key", "secret-login-code", "secret-mcp-code", "secret-header", "secret-env"]) {
+    for (method, secret) in
+        methods.into_iter().zip(["secret-api-key", "secret-client", "secret-login-code", "secret-mcp-code", "secret-header", "secret-env"])
+    {
         assert!(!format!("{method:?}").contains(secret));
         let request = Request { id: 1, method };
         assert!(!format!("{request:?}").contains(secret));

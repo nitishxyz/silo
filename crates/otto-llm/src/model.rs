@@ -56,6 +56,9 @@ pub struct CallCx {
     /// Told before each wait to retry the request (rate limits, overload,
     /// network), so the caller can show it; the call itself goes on.
     pub retry: Option<RetryHook>,
+    /// Sent on every request of the call, over the client's own; an `authorization`
+    /// here replaces its key header (a gateway serving several wires with one key).
+    pub headers: reqwest::header::HeaderMap,
 }
 
 /// A wait before retrying a model request.

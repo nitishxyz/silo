@@ -73,6 +73,7 @@ pub static SPEC: SubscriptionSpec = SubscriptionSpec {
     exchange_encoding: TokenEncoding::Form,
     exchange_state: false,
     refresh: Refresh { encoding: TokenEncoding::Form, rotation: Rotation::Keep, rejected: is_refresh_rejection, rejected_message: None },
+    tokens: None,
     credential,
     finish: None,
     plan: stored_plan,

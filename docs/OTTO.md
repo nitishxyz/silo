@@ -258,7 +258,7 @@ pub struct Opaque { pub provider: ProviderId, pub model: String, pub data: Value
 | Claude subscription (Pro/Max) | Same Messages client, OAuth bearer auth plus the request shaping the subscription endpoint expects | O0 |
 | ChatGPT subscription (Codex) | Same Responses client against `chatgpt.com/backend-api/codex/responses` (HTTP and `wss://`) | O0 (HTTP), O3 (WS) |
 | xAI | Same Responses client, `https://api.x.ai/v1`; Grok Build subscription (`openai/xai.rs`, `xai::SPEC`) with `grok-build`/`grok-composer-2.5-fast` through the Grok CLI proxy | O3 / Phase 2 |
-| Compat family | Chat Completions dialect table: OpenRouter, DeepSeek, Kimi, Z.ai, MiniMax (Anthropic dialect), Ollama, LM Studio, custom base URLs | O3 |
+| Compat family | Chat Completions dialect table: OpenRouter, DeepSeek, Kimi, Z.ai, MiniMax (Anthropic dialect), OpenCode (`opencode.ai/inference`, the workspace's own API key, `x-opencode-session`; one provider, routed to Go or credits by the plan its key has, `compat/opencode.rs`), Ollama, LM Studio, custom base URLs | O3 |
 | Bedrock / Vertex / Azure | auth + endpoint variants of the above | later |
 
 ### 4.6 Transport and auth
@@ -282,6 +282,15 @@ pub struct Opaque { pub provider: ProviderId, pub model: String, pub data: Value
   accepted). The `finish` hook runs `loadCodeAssist`/`onboardUser` and stores the project as `extra.project`;
   refreshes keep it, and the model, usage and model-list calls reuse it. Refresh: `invalid_grant` = sign in again.
   The CLI shows the terms warning with a y/N confirm before starting.
+- Google AI Ultra plan (`google/plan.rs`, provider `google-ai-plan`, subscription only): Google's eligible-apps pilot,
+  through 2027-01-09. Google ties it to an approved app's OAuth client; Silo has none yet and ships none, so signing
+  in asks for a client ID and secret (`auth.login`'s `client`; `AuthStatus.client_id` tells the app to ask). They are
+  kept in `<state>/google-ai-plan.json` (0600) and in the credential, which refreshes with the client it signed in with.
+  PKCE on any loopback port;
+  token requests carry a DPoP proof (ES256, `SubscriptionSpec.tokens`) from a device key kept in `extra.dpop_key`, with
+  Google's nonce and clock corrections retried. Requests are Interactions bodies to `interactions:createPerUserQuota`
+  with a bearer token; no hosted tools; the plan's 4xx become messages that say what to do. Sign-in first shows
+  that Google logs prompts and code. Built from Google's public docs; not yet run against Google.
 - **Subscriptions are an auth mode of a provider, not a separate provider.** `Auth::{ApiKey, Subscription}`
   picks the endpoint, headers and request shaping inside the provider crate. The model list, tools and transcript
   stay the same. Every subscription-specific rule (required instructions, header set, Codex prompt mode, no-strict

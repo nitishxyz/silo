@@ -10,6 +10,7 @@ mod google;
 mod kimi;
 mod openai;
 mod openai_depth;
+mod opencode;
 mod plan;
 mod plan_usage;
 mod xai;

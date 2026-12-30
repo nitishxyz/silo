@@ -265,11 +265,8 @@ fn raised() -> u32 {
 }
 
 fn provider_logo(provider: &str) -> Option<&'static str> {
-    match provider {
-        "anthropic" => Some("provider-anthropic"),
-        "openai" => Some("provider-openai"),
-        _ => None,
-    }
+    let logo = super::signin::logo(provider);
+    (logo != "agent").then_some(logo)
 }
 
 /// A square icon button.
@@ -483,8 +480,10 @@ pub(crate) fn provider_name(provider: &str) -> String {
         "moonshotai" => "Kimi".into(),
         "kimi-code" => "Kimi Code".into(),
         "antigravity" => "Google Antigravity".into(),
+        "google-ai-plan" => "Google AI Ultra plan".into(),
         "zai" => "Z.ai".into(),
         "minimax" => "MiniMax".into(),
+        "opencode" => "OpenCode".into(),
         "lmstudio" => "LM Studio".into(),
         "custom" => "Custom".into(),
         other => {

@@ -5,6 +5,8 @@
 pub mod convert;
 pub mod kimi;
 #[cfg(feature = "client")]
+pub mod opencode;
+#[cfg(feature = "client")]
 pub mod stream;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub enum Replay {
     ReasoningContent,
     /// `reasoning_details` on assistant messages (OpenRouter).
     ReasoningDetails,
+    /// Whichever of the two the model sent (OpenCode, whose models differ).
+    AsReceived,
 }
 
 /// Where a local server lists its models.
@@ -68,6 +72,8 @@ pub struct Dialect {
     /// Automatic prompt caching reported in usage.
     pub cache: bool,
     pub discovery: Option<Discovery>,
+    /// A conversation id sent on every request (`x-opencode-session`).
+    pub session_header: Option<&'static str>,
 }
 
 pub const DIALECTS: &[Dialect] = &[
@@ -85,6 +91,7 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: false,
         cache: true,
         discovery: None,
+        session_header: None,
     },
     Dialect {
         id: "deepseek",
@@ -100,6 +107,7 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: false,
         cache: true,
         discovery: None,
+        session_header: None,
     },
     Dialect {
         id: "moonshotai",
@@ -115,6 +123,7 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: false,
         cache: true,
         discovery: None,
+        session_header: None,
     },
     // Served by `kimi::KimiCodeModel` (its own headers and shaping), not `CompatModel`.
     kimi::DIALECT,
@@ -132,6 +141,7 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: true,
         cache: true,
         discovery: None,
+        session_header: None,
     },
     Dialect {
         id: "minimax",
@@ -147,6 +157,43 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: false,
         cache: true,
         discovery: None,
+        session_header: None,
+    },
+    // OpenCode Console: other agents call it with the workspace's own API key.
+    // The row is its Chat Completions models; `opencode::model` sends the others to their own API.
+    // Go requires the session header.
+    // Go is the route of a key with that plan (`opencode`), not a provider of its own.
+    Dialect {
+        id: "opencode",
+        name: "OpenCode",
+        wire: Wire::Chat,
+        base_url: "https://opencode.ai/inference/openai/v1",
+        base_env: None,
+        env: &["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
+        key_required: true,
+        reasoning: ReasoningParam::Effort,
+        replay: Replay::AsReceived,
+        usage_option: true,
+        tool_stream: false,
+        cache: true,
+        discovery: None,
+        session_header: Some("x-opencode-session"),
+    },
+    Dialect {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        wire: Wire::Chat,
+        base_url: "https://opencode.ai/inference/go/openai/v1",
+        base_env: None,
+        env: &[],
+        key_required: true,
+        reasoning: ReasoningParam::Effort,
+        replay: Replay::AsReceived,
+        usage_option: true,
+        tool_stream: false,
+        cache: true,
+        discovery: None,
+        session_header: Some("x-opencode-session"),
     },
     Dialect {
         id: "ollama",
@@ -162,6 +209,7 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: false,
         cache: false,
         discovery: Some(Discovery::OllamaTags),
+        session_header: None,
     },
     Dialect {
         id: "lmstudio",
@@ -177,6 +225,7 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: false,
         cache: false,
         discovery: Some(Discovery::Models),
+        session_header: None,
     },
     Dialect {
         id: "custom",
@@ -192,6 +241,7 @@ pub const DIALECTS: &[Dialect] = &[
         tool_stream: false,
         cache: false,
         discovery: Some(Discovery::Models),
+        session_header: None,
     },
 ];
 
@@ -283,9 +333,14 @@ mod client {
                 None => None,
             };
             let url = format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'));
+            // A stable id per conversation; a fresh one when the call has no session, so Go is not refused.
+            let session = session_id(cx.session.as_deref());
             let response = send_with_retry(
                 || {
-                    let request = self.config.http.client().post(&url).json(&body);
+                    let mut request = self.config.http.client().post(&url).json(&body);
+                    if let Some(name) = dialect.session_header {
+                        request = request.header(name, &session).header("user-agent", concat!("silo/", env!("CARGO_PKG_VERSION")));
+                    }
                     match key.as_deref().filter(|k| !k.is_empty()) {
                         Some(key) => request.bearer_auth(key),
                         None => request,
@@ -321,5 +376,11 @@ mod client {
         let mut ids: Vec<String> = list.as_array().into_iter().flatten().filter_map(|m| m[key].as_str().map(String::from)).collect();
         ids.sort();
         ids
+    }
+
+    /// Header-safe conversation id: the call's session, else a fresh one.
+    pub(super) fn session_id(raw: Option<&str>) -> String {
+        let cleaned: String = raw.unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).take(128).collect();
+        if cleaned.is_empty() { format!("silo-{:016x}", rand::random::<u64>()) } else { cleaned }
     }
 }

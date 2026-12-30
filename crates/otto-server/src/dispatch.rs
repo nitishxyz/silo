@@ -223,7 +223,7 @@ pub(crate) async fn dispatch(state: &State, method: Method, sink: &Sink, subs: &
         }
         Method::ModelList { provider } => Ok(json!(auth.list_models(provider).await?)),
         Method::AuthStatus {} => Ok(json!(auth.status().await?)),
-        Method::AuthLogin { provider, mode, api_key, device, base_url, paste } => {
+        Method::AuthLogin { provider, mode, api_key, device, base_url, paste, client } => {
             if provider.is_empty()
                 // Local and custom servers (a `base_url`) may need no key.
                 || (mode == AuthMode::ApiKey && base_url.is_none() && api_key.as_deref().is_none_or(str::is_empty))
@@ -235,6 +235,9 @@ pub(crate) async fn dispatch(state: &State, method: Method, sink: &Sink, subs: &
             }
             if base_url.as_deref().is_some_and(|url| !(url.starts_with("http://") || url.starts_with("https://"))) {
                 return Err(RpcError::bad_request("base_url must start with http:// or https://"));
+            }
+            if let Some(client) = client {
+                auth.set_login_client(provider.clone(), client).await?;
             }
             Ok(json!(auth.login(provider, mode, api_key, device, base_url, paste).await?))
         }
